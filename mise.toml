@@ -34,8 +34,8 @@ platforms.macos-x64 = { asset_pattern = "emmylua_ls-darwin-x64.tar.gz" }
 # The Neovim versions the specs run against. The default is the one `test` and
 # the tools above use, so moving the grid forward is an edit to these lines.
 [vars]
-nvim_default = "0.12.6"
-nvim_versions = "0.10.4 0.11.7 {{vars.nvim_default}} nightly"
+nvim_default = "0.13.0"
+nvim_versions = "0.10.4 0.11.7 0.12.6 {{vars.nvim_default}} nightly"
 
 ################################################################################
 # Env

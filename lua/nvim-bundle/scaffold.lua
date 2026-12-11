@@ -54,7 +54,7 @@ platforms.macos-x64 = { asset_pattern = "emmylua_ls-darwin-x64.tar.gz" }
 # the tools above use, so moving the grid forward is an edit to these lines.
 [vars]
 nvim_default = "0.12.6"
-nvim_versions = "0.10.4 0.11.7 {{vars.nvim_default}} nightly"
+nvim_versions = "0.10.4 0.11.7 {{vars.nvim_default}} 0.13.0 nightly"
 
 ################################################################################
 # Env

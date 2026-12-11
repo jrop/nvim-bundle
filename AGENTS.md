@@ -32,7 +32,7 @@ All tasks use `mise`:
   Neovim version, which mise installs first (`nightly` is refreshed when its
   tag moves)
 - `mise run test:all` - run the specs against every version in
-  `vars.nvim_versions` (0.10.4, 0.11.7, 0.12.6, and nightly)
+  `vars.nvim_versions` (0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly)
 - `mise run test:coverage` - run the 0.12.6 specs with line coverage of
   `lua/`, vendored files excluded
 - `mise run ci` - `fmt:check` then `lint` then `test:all`

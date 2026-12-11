@@ -336,7 +336,7 @@ Run the checks:
 | `mise run lint`          | Generate types, then type-check; warnings are errors.      |
 | `mise run test`          | Run the specs against Neovim 0.12.6.                       |
 | `mise run test:version`  | Run the specs against one Neovim version, e.g. `0.10.4`.   |
-| `mise run test:all`      | Run the specs against 0.10.4, 0.11.7, 0.12.6, and nightly. |
+| `mise run test:all`      | Run the specs against 0.10.4, 0.11.7, 0.12.6, 0.13.0, and nightly. |
 | `mise run test:coverage` | Run the specs with line coverage of `lua/`.                |
 | `mise run ci`            | Run `fmt:check`, `lint`, and `test:all`.                   |
 
