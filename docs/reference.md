@@ -15,6 +15,7 @@ Commands:
   remove <alias>     Delete a vendored dependency
   update [<alias>]   Move dependencies to newer tags or branch heads
   outdated           List dependencies that update would move
+  ls                 Print the tree of vendored dependencies
 
 Options:
   -C <dir>           Run as if started in <dir>
@@ -204,6 +205,10 @@ Options:
   --frozen           With no <spec>, fail instead of changing any file
   --dev              Record it under dev_dependencies: it is vendored the
                      same way, but no build of this project includes it
+  --fs               Store it as one file per module under
+                     lua/<name>/vendor/__registry/, shared with every other
+                     dependency that has the same module, instead of as one
+                     bundle
   -h, --help         Show this help
 ```
 
@@ -225,6 +230,10 @@ manifest records that tag.
 [Dev dependencies](#dev-dependencies). Installing an alias again moves it to
 the section the new command names, i.e., to `dependencies` without `--dev`.
 
+`--fs` records `"storage": "fs"` and vendors the dependency as
+[`fs` storage](#fs-storage) instead of one bundle. Installing an alias again
+without `--fs` turns it back into a bundle.
+
 `install` refuses to overwrite a file in `vendor/` that the lock does not list,
 so a hand-written module is never replaced by accident. `--force` replaces it
 anyway.
@@ -234,8 +243,8 @@ gets one of these outcomes:
 
 | Situation                                                      | Outcome                                                        |
 | -------------------------------------------------------------- | -------------------------------------------------------------- |
-| The lock matches the entry, and the file matches the hash      | Nothing happens, and git is not run.                           |
-| The lock matches, but the file is missing or edited            | **restore**: rebuild the locked commit and check the hash.     |
+| The lock matches the entry, and the files match their hashes   | Nothing happens, and git is not run.                           |
+| The lock matches, but a file is missing or edited              | **restore**: rebuild the locked commit and check the hash.     |
 | The lock is missing, or records another repo, ref, or setting  | **resolve**: build the entry again.                            |
 | The lock has an entry the manifest no longer has               | **remove**: delete the vendored file.                          |
 
@@ -246,7 +255,8 @@ removed.
 ### `remove`
 
 `remove <alias>` deletes `lua/<name>/vendor/<alias>.lua` and its manifest and
-lock entries.
+lock entries. Every command that changes `vendor/` then deletes the registry
+files that no `fs` dependency reaches any more.
 
 ### `update`
 
@@ -259,6 +269,26 @@ remote head, and the new commit is recorded in the lock. A rev never moves.
 `outdated` prints one line per dependency that `update` would move, such as
 `args v0.1.0 -> v0.2.0` or `dep 1a2b3c4 -> 5d6e7f8` for a branch, and one line
 per rev, such as `dep is pinned to 1a2b3c4`. It changes no file.
+
+### `ls`
+
+`ls` prints the tree of vendored dependencies, including the dependencies each
+one vendors itself, as `npm ls` does. It reads only the lock, so it needs no
+network and changes no file. An example is a project that vendors `outer` and
+`shared` as `fs`, where `outer` vendors `shared` as well:
+
+```text
+myplug
+├── outer@v1.0.0
+│   └── shared@v1.0.0
+└── shared@v1.0.0 deduped
+```
+
+A dependency is labeled `deduped`, and its children are not repeated, when
+the project's registry already holds its files, i.e. when one with the same
+source and commit was printed above it. Only [`fs` storage](#fs-storage)
+shares files, and only when every dependency above it is `fs` too, so a
+dependency that a bundle carries is never labeled `deduped`.
 
 ## Dependencies
 
@@ -304,6 +334,7 @@ one whenever `<entry>`, `--root`, or `--exclude` was given:
 | `entry`    | The module the bundle returns, as `build <entry>`. Without it, a registry.     |
 | `root`     | The source root in the repository, as `build --root`. The default is `lua`.    |
 | `exclude`  | Globs to skip, as `build --exclude`.                                          |
+| `storage`  | `bundle` (the default) or `fs`; see [`fs` storage](#fs-storage).              |
 
 "Newest stable tag" means the highest tag that parses as a version and has no
 pre-release part, so `v0.10.0` is newer than `v0.2.0`, and `v0.11.0-rc1` is
@@ -313,8 +344,9 @@ skipped.
 
 A dependency is built exactly as `nvim-bundle build` would build it in a
 checkout, with the entry's `entry`, `root`, and `exclude` as the arguments. So
-the same rule applies: no `entry` means a registry. Of the dependency's own
-`nvim-bundle.json`, only `name` and `dev_dependencies` are read, to leave its
+the same rule applies: no `entry` means a registry. For a bundle, of the
+dependency's own `nvim-bundle.json`, only `name` and `dev_dependencies` are
+read ([`fs` storage](#fs-storage) also reads its dependencies), to leave its
 dev dependencies out of the bundle; every build setting comes from the
 consumer's entry. A repository without the file is built as it is, so any Lua
 repository can be vendored, whether or not it uses nvim-bundle.
@@ -326,6 +358,43 @@ line, and the lock's `sha256` covers both. See
 The default alias is the first segment of `entry`, else the one package under
 the root. An example is `entry = "plenary.async"`, which vendors as
 `vendor/plenary.lua`; `--as` picks another name.
+
+### `fs` storage
+
+A dependency is stored, under normal circumstances, as one self-contained
+bundle. With `"storage": "fs"`, it is instead stored as one file per module,
+named after the module's hash, so two dependencies that hold the same module
+share one file on disk as well as one instance in memory. An example is two
+plugins that both vendor `canvas.nvim` at one commit: the project's registry
+holds canvas's modules once.
+
+The layout has two parts:
+
+1. **`lua/<name>/vendor/__registry/<hash>.lua`** holds one module. Its first
+   lines name the package that salted its hash (`-- src=`), its position in a
+   require cycle when it is in one (`-- cycle=`), and each source file that
+   produced it (`-- filename=`). Its requires of other bundled modules read
+   `require '<name>.vendor.__registry.<hash>'`.
+2. **`lua/<name>/vendor/<alias>.lua`** is a shim. With an entry, it returns
+   the entry's registry module. Without one, it returns a table of loaders,
+   as a registry bundle does. A shim executed as the script, e.g. with
+   `nvim -l lua/<name>/vendor/<alias>.lua`, runs the entry's registry file
+   as the script, and that file prepends `.` to `runtimepath`, so a run from
+   the project's root can find the rest of the registry.
+
+A module's hash is the same in both storages, so a bundle and a registry that
+hold one module share its instance.
+
+The dependency's own `nvim-bundle.json` decides what it vendors. Each of its
+runtime dependencies is built from source at the commit its lock records,
+also as `fs`, and its own vendored copies are left out of its build. An
+example is a dependency that vendors `inner` as a bundle: `install --fs`
+builds `inner` from source, so the registry holds `inner`'s modules, and the
+dependency's `require '<its name>.vendor.inner'` links to them.
+
+`install` checks each `fs` dependency in two steps. Its shim must hash to the
+lock's `root_hash`, and every registry file the shim reaches must hash to its
+own name. A file that fails either check is restored.
 
 ### Dev dependencies
 
@@ -373,7 +442,7 @@ not use it.
 
 An alias may appear in only one of the two sections, because both name the
 same `vendor/<alias>.lua`. An object entry accepts only `repo`, `ref`, `entry`,
-`root`, and `exclude`.
+`root`, `exclude`, and `storage`.
 Other top-level keys are kept as they are. A JSON `null` counts as a missing
 field.
 
@@ -392,10 +461,14 @@ Each entry records what its dependency resolved to:
 | `entry`, `root`, `exclude` | The build settings, copied from the manifest entry when it has them. |
 | `commit`                  | The commit that was built, which `install` rebuilds to restore. |
 | `built_with`              | The nvim-bundle version that built the bundle.                 |
-| `sha256`                  | The hash of the vendored file's exact bytes.                   |
+| `storage`                 | `fs` for [`fs` storage](#fs-storage); absent for a bundle.     |
+| `sha256`                  | A bundle's: the hash of the vendored file's exact bytes.       |
+| `root_hash`               | `fs` storage's: the hash of the shim, which names every module it reaches. |
+| `dependencies`            | What the dependency vendors itself, for [`ls`](#ls): alias path (`inner`, `inner/leaf`) → `source`, `ref`, `commit`, and `storage`. Absent when it vendors nothing. |
 
 `lock_version` is `1`, and a lock with any other version is rejected. An entry
-accepts only the fields above. Commit both files alongside `vendor/`.
+accepts only the fields above, and records exactly one of `sha256` and
+`root_hash`. Commit both files alongside `vendor/`.
 
 ## Module ids
 
@@ -423,15 +496,19 @@ layout with `module id collision`.
 The generated file defines a module table named `__mods` and returns either the
 named module's value or, with no module, a registry table keyed by module id.
 
-- Each module is stored as a function whose field name derives from the module
-  id. For example, `myplugin.util` becomes `__mods._myplugin_util`.
-- A resolved `require 'myplugin.util'` becomes a direct call to that function.
+- Each module is stored as a function named after a hash of its code,
+  `__mods._<hash>`, where `<hash>` is 32 hex digits. Identical modules of one
+  package share one function; see
+  [Why bundles share identical modules](explanation.md#why-bundles-share-identical-modules).
+- A resolved `require 'myplugin.util'` becomes a direct call to that function,
+  `__mods._<hash>("myplugin.util")`, which passes the id to the module's `...`.
 - A call the linker cannot resolve remains a host `require` call.
-- A bundled module is evaluated at most once per bundle file and caches its
-  value. The cache is stored in `package.loaded` under
-  `nvim-bundle:<real path>:<line>`, so executing the same file again, for
-  example with `nvim -l` and then `require`, reuses every library module. A
-  chunk loaded from a string, or run outside Neovim, keeps a private cache.
+- A bundled module is evaluated at most once per Lua state and caches its
+  value in `package.loaded` under `nvim-bundle/1:<hash>`, with the hash
+  from its name, so every bundle shares it. So executing the same file again, for example
+  with `nvim -l` and then `require`, reuses every library module, and two
+  bundles that vendor the same build of a library load it once; see
+  [Why bundles share identical modules](explanation.md#why-bundles-share-identical-modules).
 - A file executed again evaluates its entry again, outside the cache and with
   an empty `arg`, because the entry's value from the earlier execution may not
   exist yet. State local to the entry is therefore not shared, as with

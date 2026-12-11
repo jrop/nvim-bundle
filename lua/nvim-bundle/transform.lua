@@ -13,7 +13,9 @@ local function die(msg) error('nvim-bundle: ' .. msg, 0) end
 --- What the build knows that a pass needs. A pass is only a function of its
 --- tree, so the build travels with the tree.
 --- @class nvim-bundle.transform.Build
---- @field fields_by_id table<string, string> module id -> `__mods` field
+--- @field keys_by_id table<string, string> module id -> the key a linked require names
+--- @field link fun(key: string, args: string): string the call that a linked
+---   require becomes, given the key and the call's arguments (`"<id>"` or `...`)
 --- @field define table<string, string> key -> Lua expression
 
 --- @class nvim-bundle.transform.Replacement
@@ -31,6 +33,7 @@ local function die(msg) error('nvim-bundle: ' .. msg, 0) end
 --- @field root TSNode
 --- @field path string names the module in an error
 --- @field build nvim-bundle.transform.Build
+--- @field links? table<string, true> the module ids the require pass linked
 local Tree = {}
 Tree.__index = Tree
 
@@ -198,16 +201,16 @@ local PASSES = { define, dead_code, link }
 --- @param src string
 --- @param path string
 --- @param build nvim-bundle.transform.Build
---- @return string
+--- @return string src, table<string, true> links the module ids it calls
 function M.run(src, path, build)
   local tree = parse(src, path, build)
   -- An unparsable module stays as written, so all of its requires stay host
   -- requires.
-  if not tree then return src end
+  if not tree then return src, {} end
   for _, pass in ipairs(PASSES) do
     tree = pass(tree)
   end
-  return tree.src
+  return tree.src, tree.links or {}
 end
 
 return M

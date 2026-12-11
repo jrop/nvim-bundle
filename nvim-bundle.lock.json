@@ -6,25 +6,44 @@
       "entry": "args",
       "kind": "tag",
       "ref": "v0.1.1",
-      "sha256": "5901ed0316fffec92a311a55087e5cffa3ddbd05ace3daed9c942acc83478653",
+      "sha256": "388e664a0d40946c1341fdcfa4d9259a84102a1355066a9814c95ea5f0af67b7",
       "source": "https://github.com/jrop/args.nvim"
     },
     "guard": {
       "built_with": "0.1.0",
       "commit": "765b719c33cc8af5901040b1c34a2c278b2675bb",
+      "dependencies": {
+        "args": {
+          "commit": "d3f79feff8cd7c1934c1bd9307fd0832e4d7ae21",
+          "ref": "v0.1.0",
+          "source": "https://github.com/jrop/args.nvim"
+        }
+      },
       "entry": "guard",
       "kind": "tag",
       "ref": "v0.2.1",
-      "sha256": "568954dce467a82c9cd98beb792e461488a2f0616fd6b14a54755f48818cfb4b",
+      "sha256": "f29122e772d1ccc4171354c616f318ba2dde787b1a7614f99e05a561f765419e",
       "source": "https://github.com/jrop/guard.nvim"
     },
     "test": {
       "built_with": "0.1.0",
-      "commit": "f9a9a26c52019a86603972d252d3a5b37ed1f68b",
+      "commit": "7a65c65efc7d3cbb71f284356c08ab843359a631",
+      "dependencies": {
+        "args": {
+          "commit": "523ee68e60529e981c1db2117c0a33ca6428d636",
+          "ref": "v0.1.1",
+          "source": "https://github.com/jrop/args.nvim"
+        },
+        "guard": {
+          "commit": "765b719c33cc8af5901040b1c34a2c278b2675bb",
+          "ref": "v0.2.1",
+          "source": "https://github.com/jrop/guard.nvim"
+        }
+      },
       "entry": "test",
       "kind": "tag",
-      "ref": "v0.4.2",
-      "sha256": "a4a0218cc0710422e2ece172ab2530d8a4243dcfb5645cfbaac06f46d8c420b5",
+      "ref": "v0.4.3",
+      "sha256": "a0c3f715d7a20a108f43fc07d4e42cb4dd9826ad72dabeb415c4eb74782965a3",
       "source": "https://github.com/jrop/test.nvim"
     }
   },

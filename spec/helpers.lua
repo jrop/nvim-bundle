@@ -334,12 +334,13 @@ local function run_entry(src, define, files)
   local lines = vim.split(slurp(result.out), '\n', { plain = true })
   local header = vim.fn.index(lines, 'local function __entry(arg, ...)') + 1
   assert(header > 0, 'no entry module in ' .. result.out)
-  -- The body's closing `end` is the line before the wrapper. `index` counts
+  -- The body's closing `end` is the line before the wrapper. `match` counts
   -- from 0 and `header` from 1, so this search starts on the line after the
-  -- header, and the 0-based wrapper index is the 1-based `end` line.
-  local footer = vim.fn.index(
+  -- header, and the 0-based wrapper index is the 1-based `end` line. The
+  -- field name ends with the module's hash.
+  local footer = vim.fn.match(
     lines,
-    '__mods._entry = function(...) return __load("entry", __entry, arg, ...) end',
+    [[^__mods\._\x\+ = function(...) return __load(.*, __entry, arg, ...) end$]],
     header
   )
   local module = table.concat(lines, '\n', header + 1, footer - 1)

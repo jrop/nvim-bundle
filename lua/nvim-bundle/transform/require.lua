@@ -1,5 +1,6 @@
---- Link each static `require` of a bundled module to its `__mods` function.
---- Calls that cannot be resolved here stay host requires.
+--- Link each static `require` of a bundled module to the call the build
+--- names for it, e.g. its `__mods` function. Calls that cannot be resolved
+--- here stay host requires.
 
 local REQUIRE_CALLS = [[
   ((function_call
@@ -76,16 +77,19 @@ return function(tree)
   -- dynamic, because its uses may not be the global functions.
   if shadows_globals(tree) then return tree end
 
-  local fields_by_id = tree.build.fields_by_id
+  local keys_by_id, link = tree.build.keys_by_id, tree.build.link
   --- @type nvim-bundle.transform.Replacement[]
   local replacements = {}
+  --- @type table<string, true>
+  local links = {}
 
   for captured in tree:matches(REQUIRE_CALLS) do
     local module = string_value(tree, captured.module)
-    local field = module and fields_by_id[module]
-    if field and captured.args:named_child_count() == 1 then
+    local key = module and keys_by_id[module]
+    if key and captured.args:named_child_count() == 1 then
+      links[module] = true
       replacements[#replacements + 1] =
-        { node = captured.call, text = ('__mods.%s(%q)'):format(field, module) }
+        { node = captured.call, text = link(key, ('%q'):format(module)) }
     end
   end
 
@@ -103,15 +107,18 @@ return function(tree)
       and module_node:type() == 'string'
     then
       local module = string_value(tree, module_node)
-      local field = module and fields_by_id[module]
+      local key = module and keys_by_id[module]
       -- pcall/xpcall infer a type from an anonymous function more reliably
       -- than from a table-field function, so forward the arguments through one.
-      if field then
+      if key then
+        links[module] = true
         replacements[#replacements + 1] =
-          { node = first, text = ('function(...) return __mods.%s(...) end'):format(field) }
+          { node = first, text = ('function(...) return %s end'):format(link(key, '...')) }
       end
     end
   end
 
-  return tree:replace(replacements)
+  local linked = tree:replace(replacements)
+  linked.links = links
+  return linked
 end

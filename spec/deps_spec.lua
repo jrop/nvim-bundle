@@ -559,3 +559,96 @@ describe('outdated', function()
     assert.equal(slurp(project .. '/nvim-bundle.json'), manifest)
   end)
 end)
+
+describe('ls', function()
+  --- A tagged repository whose package `name` vendors each of `vendored`, a
+  --- list of `{ package, its repository, extra install args }`, the way a
+  --- library that uses nvim-bundle commits its `vendor/` directory.
+  --- @param name string
+  --- @param vendored { [1]: string, [2]: spec.helpers.Remote, [3]: string[] }[]
+  --- @return spec.helpers.Remote
+  local function library(name, vendored)
+    local dir = fixture { [('lua/%s/init.lua'):format(name)] = 'return {}\n' }
+    for _, dep in ipairs(vendored) do
+      install(dir, vim.list_extend({ dep[2].url .. '@v1.0.0', dep[1] }, dep[3]))
+    end
+    local repo = remote(dir)
+    repo.commit({}, 'v1.0.0')
+    return repo
+  end
+
+  --- @param name string
+  --- @return spec.helpers.Remote
+  local function leaf(name)
+    local repo = remote()
+    repo.commit({ [('lua/%s/init.lua'):format(name)] = 'return {}\n' }, 'v1.0.0')
+    return repo
+  end
+
+  it('prints the dependencies that each dependency vendors, from the lock', function()
+    local mid = library('mid', { { 'leaf', leaf 'leaf', {} } })
+    local outer = library('outer', { { 'mid', mid, {} } })
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { outer.url .. '@v1.0.0', 'outer' })
+
+    local proc = cli { '-C', project, 'ls' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(
+      proc.stdout,
+      table.concat({
+        'myplug',
+        '└── outer@v1.0.0',
+        '    └── mid@v1.0.0',
+        '        └── leaf@v1.0.0',
+        '',
+      }, '\n')
+    )
+  end)
+
+  it('labels an fs dependency whose files another fs dependency already holds', function()
+    local shared = leaf 'shared'
+    local outer = library('outer', { { 'shared', shared, { '--fs' } } })
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { outer.url .. '@v1.0.0', 'outer', '--fs' })
+    install(project, { shared.url .. '@v1.0.0', 'shared', '--fs' })
+    install(project, { shared.url .. '@v1.0.0', 'shared', '--as', 'copy' })
+
+    local proc = cli { '-C', project, 'ls' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(
+      proc.stdout,
+      table.concat({
+        'myplug',
+        '├── copy@v1.0.0',
+        '├── outer@v1.0.0',
+        '│   └── shared@v1.0.0',
+        '└── shared@v1.0.0 deduped',
+        '',
+      }, '\n')
+    )
+  end)
+
+  it('labels no bundled copy as deduped, because a bundle shares no files', function()
+    local shared = leaf 'shared'
+    local outer = library('outer', { { 'shared', shared, {} } })
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { outer.url .. '@v1.0.0', 'outer' })
+    install(project, { shared.url .. '@v1.0.0', 'shared' })
+
+    local proc = cli { '-C', project, 'ls' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.equal(
+      proc.stdout,
+      table.concat({
+        'myplug',
+        '├── outer@v1.0.0',
+        '│   └── shared@v1.0.0',
+        '└── shared@v1.0.0',
+        '',
+      }, '\n')
+    )
+  end)
+end)

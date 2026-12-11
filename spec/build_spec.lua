@@ -322,6 +322,71 @@ describe('a file executed again', function()
   end)
 end)
 
+describe('a module in two bundles', function()
+  it('loads once when both bundles hold the same code', function()
+    local canvas = 'return { name = "canvas" }\n'
+    local a = fixture { ['a.lua'] = 'return require "canvas"\n', ['canvas.lua'] = canvas }
+    local b = fixture { ['b.lua'] = 'return require "canvas"\n', ['canvas.lua'] = canvas }
+
+    assert.equal(compile_bundle(b, 'b')(), compile_bundle(a, 'a')())
+  end)
+
+  it('loads twice when a module it requires differs', function()
+    local canvas = 'return { color = require "canvas.color" }\n'
+    local a = fixture {
+      ['a.lua'] = 'return require "canvas"\n',
+      ['canvas.lua'] = canvas,
+      ['canvas/color.lua'] = 'return "red"\n',
+    }
+    local b = fixture {
+      ['b.lua'] = 'return require "canvas"\n',
+      ['canvas.lua'] = canvas,
+      ['canvas/color.lua'] = 'return "blue"\n',
+    }
+
+    local from_a, from_b = compile_bundle(a, 'a')(), compile_bundle(b, 'b')()
+    assert.deep_equal({ from_a.color, from_b.color }, { 'red', 'blue' })
+  end)
+
+  it('links the modules of a require cycle to each other', function()
+    local root = fixture {
+      ['entry.lua'] = 'return require("b").a.b().a == require "a"\n',
+      ['a.lua'] = 'return { b = function() return require "b" end }\n',
+      ['b.lua'] = 'return { a = require "a" }\n',
+    }
+
+    assert.equal(compile_bundle(root, 'entry')(), true)
+  end)
+
+  it('shares identical modules within a package, but not across packages', function()
+    local root = fixture {
+      ['entry.lua'] = 'return { require "pkg.x", require "pkg.y", require "other.z" }\n',
+      ['pkg/x.lua'] = 'return {}\n',
+      ['pkg/y.lua'] = 'return {}\n',
+      ['other/z.lua'] = 'return {}\n',
+    }
+
+    local x, y, z = unpack(compile_bundle(root, 'entry')())
+    assert.equal(x, y)
+    assert.not_equal(x, z)
+  end)
+
+  it("treats every module as the manifest's named package", function()
+    local project = fixture {
+      ['nvim-bundle.json'] = vim.json.encode { name = 'myplug' },
+      ['lua/entry.lua'] = 'return { require "one.x", require "two.y" }\n',
+      ['lua/one/x.lua'] = 'return {}\n',
+      ['lua/two/y.lua'] = 'return {}\n',
+    }
+    local out = project .. '-out/entry.lua'
+
+    run_ok { '-C', project, 'build', '--out', out, 'entry' }
+
+    local x, y = unpack(load_bundle(out)())
+    assert.equal(x, y)
+  end)
+end)
+
 describe('registry', function()
   it('loads each bundled module once and returns its value', function()
     local root = fixture {
@@ -359,53 +424,18 @@ describe('registry', function()
 end)
 
 describe('module function names', function()
-  it('derives each name from the module id', function()
+  it('names each module after its hash and passes the id it was required by', function()
     local root = fixture {
-      ['entry.lua'] = "return { util = require 'myplugin.util', math = require 'my-plugin.math' }\n",
+      ['entry.lua'] = "return require 'myplugin.util'\n",
       ['myplugin/util.lua'] = "return 'util'\n",
-      ['my-plugin/math.lua'] = "return 'math'\n",
     }
     local _, result = compile_bundle(root, 'entry')
     local content = slurp(result.out)
 
-    assert.contains(content, '__mods._entry = function')
-    assert.contains(content, '__mods._myplugin_util = function')
-    assert.contains(content, '__mods._my_plugin_math = function')
-    assert.contains(content, '__mods._myplugin_util("myplugin.util")')
-  end)
-
-  it('disambiguates ids that sanitize to the same name', function()
-    local root = fixture {
-      ['entry.lua'] = "return { dotted = require 'a.b', underscored = require 'a_b' }\n",
-      ['a/b.lua'] = "return 'dotted'\n",
-      ['a_b.lua'] = "return 'underscored'\n",
-    }
-    local chunk, result = compile_bundle(root, 'entry')
-    local content = slurp(result.out)
-
-    assert.contains(content, '__mods._a_b = function')
-    assert.contains(content, '__mods._a_b_2 = function')
-    local entry = chunk()
-    assert.equal(entry.dotted, 'dotted')
-    assert.equal(entry.underscored, 'underscored')
-  end)
-
-  it('escapes a name that would start with a digit', function()
-    local root = fixture {
-      ['entry.lua'] = "return require '3d'\n",
-      ['3d.lua'] = "return '3d'\n",
-    }
-    local _, result = compile_bundle(root, 'entry')
-    assert.contains(slurp(result.out), '__mods._3d = function')
-  end)
-
-  it('escapes a Lua keyword used as a module name', function()
-    local root = fixture {
-      ['entry.lua'] = "return require 'end'\n",
-      ['end.lua'] = "return 'end'\n",
-    }
-    local _, result = compile_bundle(root, 'entry')
-    assert.contains(slurp(result.out), '__mods._end = function')
+    local hash = ('%x'):rep(32)
+    assert.matches(content, '\n__mods%._' .. hash .. ' = function')
+    assert.matches(content, '__mods%._' .. hash .. '%("myplugin%.util"%)')
+    assert.matches(content, '"nvim%-bundle/1:' .. hash .. '"')
   end)
 end)
 

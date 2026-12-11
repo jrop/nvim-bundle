@@ -46,6 +46,7 @@ Commands:
   remove <alias>     Delete a vendored dependency
   update [<alias>]   Move dependencies to newer tags or branch heads
   outdated           List dependencies that update would move
+  ls                 Print the tree of vendored dependencies
 
 Options:
   -C <dir>           Run as if started in <dir>
@@ -166,6 +167,7 @@ Examples:
         exclude = exclude,
         bin = parsed['--bin'],
         define = parse_defines(parsed['--define']),
+        salt = deps.manifest_name(root),
       }
       local shape = result.entry and ('returns ' .. result.entry) or 'registry'
       return ('bundled %d modules into %s (%s)'):format(result.modules, result.out, shape)
@@ -180,6 +182,7 @@ Examples:
       ['--force'] = 'boolean',
       ['--frozen'] = 'boolean',
       ['--dev'] = 'boolean',
+      ['--fs'] = 'boolean',
     },
     -- `[=[` because the usage line itself contains `]]`.
     usage = [=[
@@ -207,6 +210,10 @@ Options:
   --frozen           With no <spec>, fail instead of changing any file
   --dev              Record it under dev_dependencies: it is vendored the
                      same way, but no build of this project includes it
+  --fs               Store it as one file per module under
+                     lua/<name>/vendor/__registry/, shared with every other
+                     dependency that has the same module, instead of as one
+                     bundle
   -h, --help         Show this help
 
 Examples:
@@ -225,6 +232,7 @@ Examples:
         as = parsed['--as'],
         force = parsed['--force'],
         dev = parsed['--dev'],
+        storage = parsed['--fs'] and 'fs' or nil,
       })
       return ('installed %s into %s'):format(alias, path)
     end,
@@ -280,6 +288,23 @@ Options:
     run = function(parsed)
       if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
       return report(deps.outdated())
+    end,
+  },
+  ls = {
+    options = {},
+    usage = [[
+Usage: nvim-bundle ls
+
+Prints the tree of vendored dependencies, read from the lock, including the
+dependencies each one vendors. A dependency stored as fs whose files another
+fs dependency already holds is labeled deduped. Nothing is changed.
+
+Options:
+  -h, --help         Show this help
+]],
+    run = function(parsed)
+      if parsed._[1] then die('unexpected argument ' .. parsed._[1]) end
+      return report(deps.ls())
     end,
   },
 }

@@ -4,6 +4,7 @@
 --- still loading while it runs a command.
 local dto = require 'nvim-bundle.dto'
 local files = require 'nvim-bundle.files'
+local registry = require 'nvim-bundle.registry'
 local transform = require 'nvim-bundle.transform'
 
 local M = {}
@@ -107,44 +108,199 @@ local function read_source(path)
   return src
 end
 
---- Turn a module id into a valid, readable Lua field name. For example,
---- `myplugin.util` becomes `_myplugin_util`. The leading underscore keeps
---- keywords, leading digits, and the empty name valid. Distinct ids can
---- sanitize to the same name, so the caller supplies the set of names already
---- taken and the collision gets a numeric suffix.
---- @param id string
---- @param taken table<string, boolean>
---- @return string
-local function field_name(id, taken)
-  local base = '_' .. id:gsub('[^%w_]', '_')
-  local name = base
-  local suffix = 2
-  while taken[name] do
-    name = base .. '_' .. suffix
-    suffix = suffix + 1
+--- The modules grouped into require cycles, i.e. the strongly connected
+--- components of the graph of linked requires, each component after every
+--- component it requires. A module outside any cycle is a component of one.
+--- @param ids string[]
+--- @param links table<string, table<string, true>> module id -> ids it calls
+--- @return string[][] # the components, each sorted by id
+local function require_cycles(ids, links)
+  local index, low, on_stack, stack, order = {}, {}, {}, {}, {}
+  local visited = 0
+  local function visit(id)
+    visited = visited + 1
+    index[id], low[id] = visited, visited
+    stack[#stack + 1] = id
+    on_stack[id] = true
+    for linked in pairs(links[id]) do
+      if not index[linked] then
+        visit(linked)
+        low[id] = math.min(low[id], low[linked])
+      elseif on_stack[linked] then
+        low[id] = math.min(low[id], index[linked])
+      end
+    end
+    if low[id] ~= index[id] then return end
+    local component = {}
+    repeat
+      local member = table.remove(stack)
+      on_stack[member] = nil
+      component[#component + 1] = member
+    until member == id
+    table.sort(component)
+    order[#order + 1] = component
   end
-  taken[name] = true
-  return name
+  for _, id in ipairs(ids) do
+    if not index[id] then visit(id) end
+  end
+  return order
+end
+
+--- @class nvim-bundle.build.Source
+--- @field id string
+--- @field path string names the module in an error
+--- @field rel string its path below the source root
+--- @field src string
+--- @field salt? string the package a registry file names
+
+--- @class nvim-bundle.build.Links
+--- @field hashes table<string, string> module id -> hash
+--- @field salts table<string, string> module id -> the package that salted it
+--- @field cycles table<string, string> module id -> `<cycle hash>:<i>`, for cycle members
+--- @field canonical table<string, string> module id -> canonical text
+--- @field links table<string, table<string, true>> module id -> ids it calls
+--- @field relink fun(id: string, link: fun(hash: string, args: string): string): string
+
+--- Link every module and name each one after a hash of its code, not its id,
+--- so the same code gets the same name in every bundle and every registry.
+--- For example, two identical files `pkg/x.lua` and `pkg/y.lua` get one hash,
+--- so `require 'pkg.x'` and `require 'pkg.y'` return one value.
+---
+--- The hash covers the module's canonical text, in which each linked require
+--- names the module it calls by that module's hash (see `registry`), so it
+--- covers theirs as well: a `canvas` that calls a different `canvas.color`
+--- gets a different hash. So each module is hashed after the modules it calls.
+--- A require cycle has no member to hash first, so its members, sorted by id,
+--- are linked to each other as `__cycle_<i>`, and the cycle is hashed as one
+--- text; member i is then named after that hash and its position. An id in
+--- `extern` already has a hash, e.g. a vendored dependency built on its own,
+--- so a require of it links to that hash.
+--- @param sources nvim-bundle.build.Source[]
+--- @param roles table<string, 'entry'|'library'> module id -> role; library when absent
+--- @param define table<string, string>
+--- @param salt string? every module's package; else the first segment of its id
+--- @param extern table<string, string>? module id -> hash, for ids outside `sources`
+--- @return nvim-bundle.build.Links
+local function link_modules(sources, roles, define, salt, extern)
+  local keys, order, by_id = {}, {}, {}
+  for id, hash in pairs(extern or {}) do
+    keys[id] = hash
+  end
+  -- The first link only finds which modules each one calls, so every module
+  -- can share one placeholder key until it has a hash.
+  for _, source in ipairs(sources) do
+    keys[source.id] = '_'
+    order[#order + 1] = source.id
+    by_id[source.id] = source
+  end
+  --- @param key string
+  --- @return string
+  local function canonical_call(key) return registry.require_text(registry.PLACEHOLDER, key) end
+  --- @param id string
+  --- @param render? fun(key: string, args: string): string how a linked require reads
+  --- @return string text, table<string, true> links
+  local function link(id, render)
+    --- @type nvim-bundle.transform.Build
+    local build = { keys_by_id = keys, define = define, link = render or canonical_call }
+    return transform.run(by_id[id].src, by_id[id].path, build)
+  end
+  --- @param id string
+  --- @return 'entry'|'library'
+  local function role(id) return roles[id] or 'library' end
+  --- @param id string
+  --- @return string
+  local function salt_of(id) return by_id[id].salt or salt or id:match '^[^.]*' or id end
+
+  local links = {}
+  for _, id in ipairs(order) do
+    local _, linked = link(id)
+    -- An extern module is already hashed, so it is never part of a cycle.
+    for target in pairs(linked) do
+      if not by_id[target] then linked[target] = nil end
+    end
+    links[id] = linked
+  end
+
+  --- @type table<string, string>, table<string, string>, table<string, string>
+  local hashes, cycles, canonical = {}, {}, {}
+  for _, component in ipairs(require_cycles(order, links)) do
+    local first = component[1] --[[@as string]]
+    if #component == 1 and not links[first][first] then
+      canonical[first] = link(first)
+      hashes[first] = registry.hash(salt_of(first), role(first), canonical[first])
+    else
+      for i, id in ipairs(component) do
+        keys[id] = '__cycle_' .. i
+      end
+      local members = {}
+      for _, id in ipairs(component) do
+        members[#members + 1] = { salt = salt_of(id), role = role(id), text = (link(id)) }
+      end
+      local cycle = registry.cycle_hash(members)
+      for i, id in ipairs(component) do
+        cycles[id] = cycle .. ':' .. i
+        hashes[id] = registry.hash(salt_of(id), role(id), cycles[id])
+      end
+    end
+    for _, id in ipairs(component) do
+      keys[id] = hashes[id]
+    end
+    if not canonical[first] then
+      for _, id in ipairs(component) do
+        canonical[id] = link(id)
+      end
+    end
+  end
+
+  local salts = {}
+  for _, id in ipairs(order) do
+    salts[id] = salt_of(id)
+  end
+  return {
+    hashes = hashes,
+    salts = salts,
+    cycles = cycles,
+    canonical = canonical,
+    links = links,
+    relink = function(id, render) return (link(id, render)) end,
+  }
+end
+
+--- Read every source file. A registry file names its own package, which then
+--- salts its hash, so a consumer that changes it, e.g. with `--define`, still
+--- keeps it apart from other packages.
+--- @param files { rel: string, path: string }[]
+--- @param ids table<string, string> path -> module id
+--- @return nvim-bundle.build.Source[]
+local function read_sources(files, ids)
+  return vim.tbl_map(function(file)
+    local src = read_source(file.path)
+    local parsed = registry.parse(src)
+    return {
+      id = ids[file.path],
+      path = file.path,
+      rel = file.rel,
+      src = src,
+      salt = parsed and parsed.salt,
+    }
+  end, files)
 end
 
 --- The output records no path, so the same tree produces the same bytes from
 --- any checkout, which is what lets a vendored dependency be pinned by hash.
---- @param sources { rel: string, path: string }[]
---- @param ids table<string, string>
+--- @param sources nvim-bundle.build.Source[]
 --- @param entry_id string? the returned module, or nil for a registry
 --- @param bin boolean?
 --- @param define table<string, string>
+--- @param salt string?
 --- @return string
-local function generate(sources, ids, entry_id, bin, define)
-  local fields_by_id = {}
-  local taken = {}
-  for _, file in ipairs(sources) do
-    local id = ids[file.path]
-    fields_by_id[id] = field_name(id, taken)
-  end
-
-  --- @type nvim-bundle.transform.Build
-  local build = { fields_by_id = fields_by_id, define = define }
+local function generate(sources, entry_id, bin, define, salt)
+  local linked = link_modules(sources, entry_id and { [entry_id] = 'entry' } or {}, define, salt)
+  local hashes = linked.hashes
+  --- @param id string
+  --- @return string
+  local function cache_key(id) return 'nvim-bundle/1:' .. hashes[id] end
+  local function bundle_call(hash, args) return ('__mods._%s(%s)'):format(hash, args) end
 
   local out = {}
   local function emit(line) out[#out + 1] = line end
@@ -161,50 +317,44 @@ local function generate(sources, ids, entry_id, bin, define)
   -- carries each module's return type through the loader, which the type
   -- checker could not infer from a cache it sees assigned only later.
   --
-  -- The cache belongs to the file, not to one execution of it. A CLI run with
-  -- `nvim -l` leaves `package.loaded` empty, so a spec that requires the same
-  -- file executes it again, and a cache per execution would build every module
-  -- twice. Both executions resolve the same real path, and the line of the
-  -- lookup tells apart a nested bundle, whose source is the outer bundle's
-  -- file. The marker is shared too, so one execution recognizes a module that
-  -- the other is still loading. A chunk not loaded from a file has no path to
-  -- share, so it keeps a private cache, and so does a host without Neovim,
-  -- which has no `vim.uv` to resolve the path. `rawget` reads `vim` without
-  -- declaring the bundle dependent on Neovim's type stubs.
-  emit '---@return { loaded: table<string, any>, LOADING: table }'
-  emit 'local function __cache()'
-  emit '  local private = { loaded = {}, LOADING = {} }'
-  emit "  local nvim, info = rawget(_G, 'vim'), debug.getinfo(1, 'Sl')"
-  emit "  if not nvim or not info or info.source:sub(1, 1) ~= '@' then return private end"
-  emit '  local path = nvim.uv.fs_realpath(info.source:sub(2))'
-  emit '  if not path then return private end'
-  emit "  local key = ('nvim-bundle:%s:%d'):format(path, info.currentline)"
-  emit '  package.loaded[key] = package.loaded[key] or private'
-  emit '  return package.loaded[key]'
-  emit 'end'
-  emit 'local __cached = __cache()'
-  emit 'local __loaded, __LOADING = __cached.loaded, __cached.LOADING'
+  -- Each module is cached in `package.loaded` under `nvim-bundle/1:<hash>`,
+  -- and the hash names its code (see `link_modules`). So a second execution
+  -- of the same file, and any other bundle that holds the same module, reuses
+  -- its value. The marker is shared too, so one bundle recognizes a module
+  -- that another is still loading. The `/1` names this protocol, which
+  -- bundles from other nvim-bundle releases must agree on to share modules.
+  emit "local __LOADING = package.loaded['nvim-bundle/1'] or {}"
+  emit "package.loaded['nvim-bundle/1'] = __LOADING"
+  emit 'local __loaded = package.loaded'
   emit '---@generic T'
-  emit '---@param id string'
+  emit '---@param key string'
+  emit '---@param name string? the module id the caller asked for'
   emit '---@param load fun(...): T'
   emit '---@return T'
-  emit 'local function __load(id, load, ...)'
-  emit '  local cached = __loaded[id]'
+  emit 'local function __load(key, name, load, ...)'
+  emit '  local cached = __loaded[key]'
   emit '  if cached == __LOADING then'
-  emit [[    error("loop or previous error loading module '" .. id .. "'", 2)]]
+  emit [[    error("loop or previous error loading module '" .. tostring(name) .. "'", 2)]]
   emit '  end'
   emit '  if cached ~= nil then return cached end'
-  emit '  __loaded[id] = __LOADING'
+  emit '  __loaded[key] = __LOADING'
   emit '  local value = load(...)'
   emit '  if value == nil then value = true end'
-  emit '  __loaded[id] = value'
+  emit '  __loaded[key] = value'
   emit '  return value'
   emit 'end'
 
-  for _, file in ipairs(sources) do
-    local id = ids[file.path]
-    local field = fields_by_id[id]
-    local src = transform.run(read_source(file.path), file.path, build)
+  -- Identical modules share a field, so each field is emitted once, by the
+  -- first module that has it.
+  local unique, emitted = {}, {}
+  for _, source in ipairs(sources) do
+    if not emitted[hashes[source.id]] then
+      emitted[hashes[source.id]] = true
+      unique[#unique + 1] = source.id
+    end
+  end
+  for _, id in ipairs(unique) do
+    local field, src, key = '_' .. hashes[id], linked.relink(id, bundle_call), cache_key(id)
 
     emit ''
     if id == entry_id then
@@ -217,10 +367,15 @@ local function generate(sources, ids, entry_id, bin, define)
       emit 'local function __entry(arg, ...)'
       emit(src)
       emit 'end'
-      emit(('__mods.%s = function(...) return __load(%q, __entry, arg, ...) end'):format(field, id))
+      emit(
+        ('__mods.%s = function(...) return __load(%q, (...), __entry, arg, ...) end'):format(
+          field,
+          key
+        )
+      )
     else
       emit(('__mods.%s = function(...)'):format(field))
-      emit(('  return __load(%q, function(...)'):format(id))
+      emit(('  return __load(%q, (...), function(...)'):format(key))
       -- Every module shares the bundle's source path, so a library's main
       -- guard (its source compared with `arg[0]`) would pass when the bundle
       -- runs. Only the entry can be the script, so every other module sees
@@ -248,8 +403,8 @@ local function generate(sources, ids, entry_id, bin, define)
   -- not start the CLI a second time.
   if entry_id then
     emit ''
-    emit(('if __loaded[%q] ~= nil then return __entry({}, ...) end'):format(entry_id))
-    emit(('return __mods.%s(%q)'):format(fields_by_id[entry_id], entry_id))
+    emit(('if __loaded[%q] ~= nil then return __entry({}, ...) end'):format(cache_key(entry_id)))
+    emit(('return __mods._%s(%q)'):format(hashes[entry_id], entry_id))
     return table.concat(out, '\n')
   end
 
@@ -257,37 +412,27 @@ local function generate(sources, ids, entry_id, bin, define)
   -- bundled module function, so creating the table evaluates nothing.
   emit ''
   emit 'return {'
-  for _, file in ipairs(sources) do
-    local id = ids[file.path]
-    emit(('  [%q] = function() return __mods.%s(%q) end,'):format(id, fields_by_id[id], id))
+  for _, source in ipairs(sources) do
+    local id = source.id
+    emit(('  [%q] = function() return __mods._%s(%q) end,'):format(id, hashes[id], id))
   end
   emit '}'
   return table.concat(out, '\n')
 end
 
---- `opts.entry` is the module the bundle returns; without one, the bundle
---- returns a registry. The options are validated because this is the public
---- Lua API, so a caller's typo must fail rather than be ignored.
---- @param opts nvim-bundle.dto.BuildOptions
---- @return nvim-bundle.build.BuildResult
-function M.build(opts)
-  opts = dto.check(dto.BuildOptions, opts, 'build options') --[[@as nvim-bundle.dto.BuildOptions]]
-  local root = (opts.root or M.DEFAULT_ROOT):gsub('/+$', '')
+--- The modules under `root`, read and checked: no two files share a module
+--- id, `entry` is among them, and the Lua parser that linking needs exists.
+--- @param root string
+--- @param exclude string[]
+--- @param entry string?
+--- @return nvim-bundle.build.Source[]
+local function discover(root, exclude, entry)
   if not path_exists(root) then die('source root not found: ' .. root) end
-  if opts.bin and not opts.entry then
-    die '--bin needs an entry (for example: nvim-bundle build mycli --bin)'
-  end
-  -- A registry returns no single module, so its default file is named after
-  -- the root's one package.
-  local out = opts.out or ('dist/%s.lua'):format(opts.entry or M.package_name(root, 'pass --out'))
-  local exclude = opts.exclude or {}
-
-  local patterns = compile_excludes(exclude)
-  local sources = list_lua_files(root, patterns)
+  local files = list_lua_files(root, compile_excludes(exclude))
 
   local ids = {}
   local by_id = {}
-  for _, file in ipairs(sources) do
+  for _, file in ipairs(files) do
     local id = module_id(root, file.rel)
     local other = by_id[id]
     if other then
@@ -299,19 +444,8 @@ function M.build(opts)
 
   -- Module ids already encode Neovim's lookup order, so the entry is found by
   -- id, and an excluded or absent file is simply not among them.
-  if opts.entry and not by_id[opts.entry] then
-    die(
-      ('module %q is not in the bundle (no such file under %s, or excluded)'):format(
-        opts.entry,
-        root
-      )
-    )
-  end
-
-  local out_abs = vim.fs.normalize(vim.fn.fnamemodify(out, ':p'))
-  local root_abs = vim.fs.normalize(vim.fn.fnamemodify(root, ':p'))
-  if out_abs:sub(1, #root_abs + 1) == root_abs .. '/' then
-    die('--out must be outside the source root (' .. root .. ')')
+  if entry and not by_id[entry] then
+    die(('module %q is not in the bundle (no such file under %s, or excluded)'):format(entry, root))
   end
 
   -- 0.10 returns no value from language.add on success, while newer versions
@@ -323,7 +457,32 @@ function M.build(opts)
   end)
   if not has_parser then die 'Neovim Lua parser is required for static require resolution' end
 
-  local content = generate(sources, ids, opts.entry, opts.bin, opts.define or {})
+  return read_sources(files, ids)
+end
+
+--- `opts.entry` is the module the bundle returns; without one, the bundle
+--- returns a registry. The options are validated because this is the public
+--- Lua API, so a caller's typo must fail rather than be ignored.
+--- @param opts nvim-bundle.dto.BuildOptions
+--- @return nvim-bundle.build.BuildResult
+function M.build(opts)
+  opts = dto.check(dto.BuildOptions, opts, 'build options') --[[@as nvim-bundle.dto.BuildOptions]]
+  local root = (opts.root or M.DEFAULT_ROOT):gsub('/+$', '')
+  if opts.bin and not opts.entry then
+    die '--bin needs an entry (for example: nvim-bundle build mycli --bin)'
+  end
+  -- A registry returns no single module, so its default file is named after
+  -- the root's one package.
+  local out = opts.out or ('dist/%s.lua'):format(opts.entry or M.package_name(root, 'pass --out'))
+  local sources = discover(root, opts.exclude or {}, opts.entry)
+
+  local out_abs = vim.fs.normalize(vim.fn.fnamemodify(out, ':p'))
+  local root_abs = vim.fs.normalize(vim.fn.fnamemodify(root, ':p'))
+  if out_abs:sub(1, #root_abs + 1) == root_abs .. '/' then
+    die('--out must be outside the source root (' .. root .. ')')
+  end
+
+  local content = generate(sources, opts.entry, opts.bin, opts.define or {}, opts.salt)
   local chunk, err = loadstring(content, '@' .. out)
   if not chunk then die('generated bundle has a syntax error: ' .. err) end
   files.write(out, content)
@@ -332,6 +491,62 @@ function M.build(opts)
     if not ok then die(('cannot make %s executable: %s'):format(out, tostring(chmod_err))) end
   end
   return { out = out, entry = opts.entry, modules = #sources }
+end
+
+--- @class nvim-bundle.build.LinkOptions
+--- @field root string
+--- @field exclude string[]
+--- @field entry? string
+--- @field salt string the package every module belongs to
+--- @field extern table<string, string> module id -> hash, for vendored modules built apart
+--- @field filename_prefix string what turns a path below `root` into one below the repository
+
+--- @class nvim-bundle.build.Linked
+--- @field modules table<string, nvim-bundle.registry.Module> hash -> module, for `fs` storage
+--- @field entry? string the entry's hash
+--- @field ids table<string, string> module id -> hash, for every module under the root
+
+--- Link the tree under `root` into content-addressed modules, as `fs` storage
+--- writes them, instead of one bundle. Every module is a library, because the
+--- shim, not the entry, is what runs as a script. `modules` holds what the
+--- entry reaches, or every module without an entry. Identical modules have one
+--- hash, so their filenames are merged.
+--- @param opts nvim-bundle.build.LinkOptions
+--- @return nvim-bundle.build.Linked
+function M.link(opts)
+  local sources = discover(opts.root:gsub('/+$', ''), opts.exclude, opts.entry)
+  local linked = link_modules(sources, {}, {}, opts.salt, opts.extern)
+
+  local by_id, ids = {}, {}
+  for _, source in ipairs(sources) do
+    by_id[source.id] = source
+    ids[source.id] = linked.hashes[source.id]
+  end
+  local reached, pending = {}, opts.entry and { opts.entry } or vim.tbl_keys(by_id)
+  while #pending > 0 do
+    local id = table.remove(pending)
+    if not reached[id] then
+      reached[id] = true
+      vim.list_extend(pending, vim.tbl_keys(linked.links[id]))
+    end
+  end
+
+  local modules = {}
+  for _, id in ipairs(vim.tbl_keys(reached)) do
+    local hash = linked.hashes[id]
+    local module = modules[hash]
+      or {
+        hash = hash,
+        salt = linked.salts[id],
+        cycle = linked.cycles[id],
+        filenames = {},
+        text = linked.canonical[id],
+      }
+    module.filenames[#module.filenames + 1] = opts.filename_prefix .. by_id[id].rel
+    table.sort(module.filenames)
+    modules[hash] = module
+  end
+  return { modules = modules, entry = opts.entry and ids[opts.entry], ids = ids }
 end
 
 return M

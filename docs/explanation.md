@@ -19,7 +19,7 @@ return { util = util }
 The generated bundle contains:
 
 ```lua
-local util = __mods._myplugin_util("myplugin.util")
+local util = __mods._5f0c2a9e8b7d41c3a6e2f90d1b4c7a38("myplugin.util")
 ```
 
 Because the rewritten call is a direct function call, the language server can
@@ -38,8 +38,10 @@ every `require` of the bundle would look like it might return `nil`. The
 loader's `fun(...): T` parameter instead hands each module's own return type
 back to the caller. A require cycle raises
 `loop or previous error loading module '<name>'` instead of recursing forever.
-The cache belongs to the bundle file rather than to one execution of it; see
-[Why a file executed again shares its modules](#why-a-file-executed-again-shares-its-modules).
+The cache belongs to the code rather than to one execution of a file, so it
+is shared across executions and across bundles; see
+[Why a file executed again shares its modules](#why-a-file-executed-again-shares-its-modules)
+and [Why bundles share identical modules](#why-bundles-share-identical-modules).
 
 The file's last line decides what requiring it returns. Naming a module ends
 the file with a call to that module's function, so the bundle behaves like
@@ -54,8 +56,8 @@ bundle evaluates no module:
 
 ```lua
 return {
-  ['myplugin'] = function() return __mods._myplugin('myplugin') end,
-  ['myplugin.util'] = function() return __mods._myplugin_util('myplugin.util') end,
+  ['myplugin'] = function() return __mods._b81e44d0c6a37f25e9a1c0d84f6b2e17('myplugin') end,
+  ['myplugin.util'] = function() return __mods._5f0c2a9e8b7d41c3a6e2f90d1b4c7a38('myplugin.util') end,
 }
 ```
 
@@ -65,11 +67,13 @@ host's `require` caches.
 
 ### Field names
 
-Each module's function name derives from its module id. Dots and other
-non-identifier characters become underscores, and every name gets a leading
-underscore, so `myplugin.util` becomes `_myplugin_util`. The prefix keeps names
-valid even when the module id is a Lua keyword or starts with a digit. Names
-that still collide gain a numeric suffix.
+Each module's function name is a hash of its code with a leading underscore,
+such as `_5f0c2a9e8b7d41c3a6e2f90d1b4c7a38`. The underscore keeps the name valid when the
+hash starts with a digit. The name holds no module id, so any id works,
+keywords and leading digits included, and the id reaches the module as the
+call's argument instead. See
+[Why bundles share identical modules](#why-bundles-share-identical-modules)
+for what the hash covers.
 
 ## Executable bundles
 
@@ -165,21 +169,18 @@ were a local of the file, the second execution would build a second copy of
 every module, and the spec would register its cases in a `test.state` that the
 running CLI never reads.
 
-The cache therefore lives in `package.loaded`, under a key made from the
-file's resolved path and the line that looks it up:
+The cache therefore lives in `package.loaded`, where both executions find it.
+Each module's key names the code it runs (see
+[Why bundles share identical modules](#why-bundles-share-identical-modules)),
+and both executions run the same code, so they look up the same keys:
 
 ```lua
-package.loaded['nvim-bundle:/home/me/proj/lua/test.lua:7']
--- = { loaded = { ['test.state'] = <state>, test = <loading marker> }, LOADING = <marker> }
+package.loaded['nvim-bundle/1:test.state@<hash>'] -- = <state>
+package.loaded['nvim-bundle/1:test@<hash>'] -- = <loading marker>
 ```
 
-- The first execution sees the relative path `lua/test.lua`, while `require`
-  sees an absolute one, so the key uses the real path, which both resolve to.
-- A nested bundle's source is the outer bundle's file, so the line tells the
-  two caches apart. Both bundles can hold a module named `util`, and each must
-  keep its own.
-- The loading marker is shared too, so the second execution can recognize the
-  entry that the first is still running.
+The loading marker is shared too, so the second execution can recognize the
+entry that the first is still running.
 
 The entry itself cannot be shared. The first execution only stores its value
 when its body returns, and its body is still running the CLI. So when the
@@ -204,9 +205,68 @@ This matches unbundled source, and it has the same limits:
   needs the spec to receive the exact table the CLI uses must store it in
   `package.loaded` itself before its main guard runs.
 
-A chunk loaded from a string has no file path to share, and a host without
-Neovim has no `vim.uv` to resolve one. In both cases the bundle keeps a private
-cache, so each execution builds its own modules.
+### Why bundles share identical modules
+
+Two bundles that hold the same code should load it once, as two plugins that
+`require` one installed library do. An example is two apps that each vendor
+the same build of `canvas`: when the second app loads, it reuses the `canvas`
+that the first one built, instead of running every `canvas` module again.
+
+So each module is named after the code it runs, not after the file that holds
+it or its id. Its function is `__mods._<hash>`, and it is cached in
+`package.loaded` under `nvim-bundle/1:<hash>`, so two bundles that give a
+module the same hash find one cache entry. The hash covers more than the
+module's own source, because the source alone does not decide what the module
+does:
+
+1. A linked require names the module it calls by that module's hash. So the
+   hash of the module's linked text covers the modules it calls, and theirs
+   in turn. A `canvas` that calls a different `canvas.color` therefore gets a
+   different name, although its source is the same. The hashed text always
+   writes a linked require in one form, `require '<placeholder>.<hash>'`, and
+   never the bundle's `__mods._<hash>("<id>")`, so a module gets one hash
+   whether it is bundled or stored as [`fs`](#why-fs-storage-exists), and the
+   id in the call is not part of it.
+2. The entry receives the script's `arg`, while a library receives an empty
+   one, so the hash covers each module's role.
+3. The hash is taken after `--define` and dead-code removal, so two builds
+   with different defines are different code.
+4. The hash covers the module's package, so unrelated libraries never share
+   code that happens to be identical. For example, `a/state.lua` and
+   `b/state.lua` may both be `return {}`, and each plugin must keep its own
+   table. The package is the manifest's `name` for the cwd's project, the
+   canonical repo URL for a vendored dependency, and otherwise the first
+   segment of the module id.
+
+The hash leaves out the module id. So two identical modules of one package
+are one module: `require 'pkg.x'` and `require 'pkg.y'` return the same value
+when `pkg/x.lua` and `pkg/y.lua` are identical. This is a deliberate departure
+from `require`, which keeps them apart. The id still reaches the module,
+because each call passes it as an argument, e.g. `__mods._<hash>("pkg.x")`,
+but a shared instance only sees the id it was first loaded under.
+
+A module can only be named after the modules it calls, so the build names them
+from the leaves up. A require cycle has no member to name first, e.g. `a`
+calls `b` and `b` calls `a`, so its members are hashed together:
+
+1. The members are sorted by id, and the calls between them use the
+   placeholder names `__cycle_1`, `__cycle_2`, and so on.
+2. The members' texts are hashed as one text, the cycle's hash.
+3. Member i is named after the cycle's hash and `i`, so each member keeps its
+   own name.
+4. The members are linked again under their final names.
+
+Sharing has the cost that sharing an installed library has. A module that
+keeps state, such as the options from a `setup` call, keeps one copy for
+every bundle that loads it, so the last `setup` wins. Each bundle still
+carries and compiles its own copy of the code; sharing saves running the
+module and the state that running it creates. [`fs`
+storage](#why-fs-storage-exists) saves the disk as well.
+
+Every bundle reads and writes these `package.loaded` entries and the loading
+marker in `package.loaded['nvim-bundle/1']`. Bundles from different
+nvim-bundle releases share modules only while they agree on that protocol, so
+a change to it must change the `/1`.
 
 ## Why some requires stay dynamic
 
@@ -238,7 +298,8 @@ pass, which turns one call into another:
 
 1. The pass finds `require 'myplugin.util'` with a query, i.e., as a node with
    a byte range.
-2. It replaces the text in that range with `__mods._myplugin_util("myplugin.util")`.
+2. It replaces the text in that range with
+   `__mods._5f0c2a9e8b7d41c3a6e2f90d1b4c7a38("myplugin.util")`.
 3. The pipeline parses the new text, so the next pass sees the call it will
    actually emit.
 
@@ -445,6 +506,59 @@ is emitted once in each. An example of this is nvim-bundle itself, which
 vendors args.nvim and also vendors guard, whose bundle links its own copy of
 args.nvim. So the release carries the parser twice, and each copy has its own
 module cache. See [`TODO.md`](../TODO.md) for what deduplicating would need.
+
+### Why `fs` storage exists
+
+A bundle shares memory but not disk: two plugins that vendor one library each
+carry a full copy, and Neovim compiles both. `fs` storage keeps one file per
+module, named after the module's hash, so a project that vendors the library
+twice holds and compiles its modules once. An example is two dependencies
+that both bundle `canvas.nvim` at one commit: with `--fs`, the registry holds
+each `canvas` module once, and both shims reach the same files.
+
+The name is the hash of the content, so a registry file checks itself. Its
+name must equal the hash of its body, so an edited file fails the check and is
+rebuilt. The lock therefore needs only one hash per dependency, the shim's
+`root_hash`, because the shim names the hashes of the modules it reaches, and
+those name theirs.
+
+Files are shared, so `remove` cannot delete a dependency's files by name.
+Instead, every command that changes `vendor/` keeps the files that some
+shim reaches and deletes the rest, as a garbage collector keeps what its roots
+reach.
+
+A shim changes nothing when it is required, because the Neovim that requires
+it already has the project on `runtimepath`, so the registry is found. A shim
+run as the script with `nvim --clean -l` has no such path, because `--clean`
+leaves the project off `runtimepath`. So, only when it is the script, the shim
+sets `arg[0]` to the entry's registry file and runs that file, so the entry's
+own `is_main` guard passes. That registry file is now the script, so it does
+what a bundle's entry does:
+
+1. It prepends `.` to `runtimepath`, so a run from the project's root finds
+   the rest of the registry. It does so whether the shim started it or a
+   script started it again through `arg[0]`, as test.nvim's workers do.
+2. A require of the entry while the script still runs it, e.g. a spec that
+   requires its own test runner, runs the entry again with an empty `arg`,
+   instead of failing as a require cycle. The shim runs the file with
+   `dofile`, not `require`, so Lua itself never sees that require as a
+   loop.
+
+### Why a dependency's manifest decides what it vendors
+
+A dependency that uses nvim-bundle vendors its own dependencies, and its
+manifest and lock say exactly which ones and at which commits. So `install
+--fs` builds each of them from source at the locked commit, also as `fs`, and
+leaves the dependency's vendored copies out of its build. An example is a
+dependency that vendors `inner` as one bundle: `install --fs` builds `inner`
+from source, and the dependency's `require '<its name>.vendor.inner'` links to
+the registry modules just built.
+
+The alternative is to take a vendored bundle apart, which needs a bundle
+format that records where each module begins and ends. The manifest makes
+that unnecessary: the same commit built the same way gives the same hashes, so
+two dependencies that lock one library share its files without nvim-bundle
+reading either bundle.
 
 ### Why the manifest and the lock are validated on load
 

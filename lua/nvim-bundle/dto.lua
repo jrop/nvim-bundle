@@ -30,10 +30,19 @@ M.BuildSettings = guard.object(with_build_settings {})
 
 M.RefKind = guard.literal('tag', 'branch', 'rev')
 
+--- How a dependency is vendored: `bundle`, one self-contained file, or `fs`,
+--- one registry file per module under `vendor/__registry/`. A dependency that
+--- names neither is a bundle.
+M.Storage = guard.literal('bundle', 'fs')
+
 --- The object form of a manifest entry. It is strict, because a misspelled
 --- setting would otherwise be dropped and the dependency built without it.
 M.DependencyObject = guard.object(
-  with_build_settings { repo = guard.string(), ref = guard.string():optional() },
+  with_build_settings {
+    repo = guard.string(),
+    ref = guard.string():optional(),
+    storage = M.Storage:optional(),
+  },
   { strict = true }
 )
 
@@ -67,19 +76,44 @@ M.Manifest = guard
     'An alias is listed in dependencies or dev_dependencies, not both'
   )
 
+--- A dependency that a vendored dependency brings with it, as `ls` prints it.
+M.LockedDependency = guard.object({
+  source = guard.string(),
+  ref = guard.string(),
+  commit = guard.string(),
+  storage = M.Storage:optional(),
+}, { strict = true })
+
+--- A bundle is checked by the sha256 of its file, and `fs` storage by the
+--- hash of its shim, so an entry records the one its storage needs.
+--- @param entry nvim-bundle.dto.LockEntry
+--- @return boolean
+local function has_its_check(entry)
+  if entry.storage == 'fs' then return entry.root_hash ~= nil and entry.sha256 == nil end
+  return entry.sha256 ~= nil and entry.root_hash == nil
+end
+
 --- What one dependency resolved to. The lock is written by nvim-bundle, so an
 --- unknown key means the file was edited or comes from another version.
-M.LockEntry = guard.object(
-  with_build_settings {
-    source = guard.string(),
-    ref = guard.string(),
-    kind = M.RefKind,
-    commit = guard.string(),
-    built_with = guard.string(),
-    sha256 = guard.string(),
-  },
-  { strict = true }
-)
+M.LockEntry = guard
+  .object(
+    with_build_settings {
+      source = guard.string(),
+      ref = guard.string(),
+      kind = M.RefKind,
+      commit = guard.string(),
+      built_with = guard.string(),
+      storage = M.Storage:optional(),
+      sha256 = guard.string():optional(),
+      root_hash = guard.string():optional(),
+      -- The dependencies this one brings with it, keyed by their alias path
+      -- below it, e.g. `inner` or `inner/leaf`. An alias names a file, so it
+      -- never holds a `/`.
+      dependencies = guard.record(guard.string(), M.LockedDependency):optional(),
+    },
+    { strict = true }
+  )
+  :invariant(has_its_check, 'A bundle records sha256, and fs storage records root_hash')
 
 --- The version is checked, so a lock in a format this release does not know
 --- is rejected rather than misread.
@@ -131,6 +165,10 @@ M.BuildOptions = guard.object(
     out = guard.string():optional(),
     bin = guard.boolean():optional(),
     define = M.Define:optional(),
+    -- The package every module belongs to, such as a repo URL, which salts
+    -- each module's hash, so identical code from unrelated packages stays
+    -- apart. Without it, a module's package is the first segment of its id.
+    salt = guard.string():optional(),
   },
   { strict = true }
 )

@@ -56,8 +56,10 @@ nvim --clean -l lua/nvim-bundle/vendor/test.lua --filter 'dev dependencies'
   and static bundle assembly. It is separate
   from the CLI so `install` can build dependencies without requiring the CLI
   module while it is still loading.
-- **`lua/nvim-bundle/deps.lua`** - `install`, `remove`, `update`, and
-  `outdated`. Every dependency is a git repository built from source: it parses
+- **`lua/nvim-bundle/deps.lua`** - `install`, `remove`, `update`,
+  `outdated`, and `ls`. `ls` reads only the lock: each lock entry records what
+  the dependency vendors itself under `dependencies`, keyed by alias path
+  (`inner/leaf`), because guard has no recursive schema. Every dependency is a git repository built from source: it parses
   each manifest entry once into a dependency value and owns the manifest and
   lock entries. Every vendored file starts with `---@diagnostic disable`, and
   its locked `sha256` covers that line. A dev dependency
@@ -65,7 +67,19 @@ nvim --clean -l lua/nvim-bundle/vendor/test.lua --filter 'dev dependencies'
   turns a project's dev dependencies into excludes, which the `build` CLI
   applies to the cwd's project and `install` applies to a dependency's
   checkout. The lock records no dev flag: the manifest section is the one
-  source.
+  source. A dependency with `"storage": "fs"` (`install --fs`) is linked by
+  `build.link` instead of bundled: one file per module in
+  `lua/<name>/vendor/__registry/<hash>.lua`, plus a shim at
+  `vendor/<alias>.lua`, with the shim's `root_hash` in the lock. Its own
+  manifest is authoritative: its runtime dependencies are built from source at
+  their locked commits, also as `fs`, and its vendored files are excluded.
+  Every command that changes `vendor/` deletes the registry files no `fs`
+  shim reaches.
+- **`lua/nvim-bundle/registry.lua`** - `fs` storage's file formats: the
+  hash, the canonical require text, a registry file's frontmatter and
+  wrapper (`render`, `parse`), the shim, the shim's `root` hash, and
+  `verify`, which checks that each registry file's name is its content's
+  hash. A cycle member is checked through its `-- cycle=` line.
 - **`lua/nvim-bundle/git.lua`** - the git commands every dependency goes
   through: `latest_tag`, `branch_head`, `ref_kind`, and `checkout`, plus
   `init_repository`, which `init` runs.
@@ -104,7 +118,8 @@ nvim --clean -l lua/nvim-bundle/vendor/test.lua --filter 'dev dependencies'
 - **`spec/*_spec.lua`** - black-box tests, one file per area: `cli`,
   `build` (bundle shape, bin bundles, registries, excludes), `init`, one file per
   transform pass (`require`, `define`, `dead_code`), `types`,
-  `project_files` (manifest and lock validation), and `deps`. Each case
+  `project_files` (manifest and lock validation), `deps`, and `fs` (`fs`
+  storage). Each case
   writes a fixture tree to a temporary directory, runs the CLI in a child
   Neovim, and executes or inspects the emitted bundle. The `types` cases shell
   out to `emmylua_check`. Dependency cases run offline: the `remote` helper
@@ -137,11 +152,25 @@ explanation instead.
 
 ## Static linking
 
-- Every module becomes a function in the generated `__mods` table. Its field
-  name derives from the module id: `myplugin.util` becomes
-  `__mods._myplugin_util`, and collisions get a numeric suffix.
+- Every module becomes a function in the generated `__mods` table, named
+  after a hash of its code alone: `__mods._<hash>`. The hash (32 hex digits of
+  a sha256) covers the package salt, the role (entry or library), and the
+  linked text, which names the modules it calls by their own hashes. That
+  text is canonical: a linked require is hashed as
+  `require '__nvim_bundle_registry__.<hash>'` in both storages, so a module
+  has one hash bundled or in a registry, and the id passed in the call is not
+  hashed. The
+  module id is not part of it, so identical modules of one package share one
+  function and one instance. The salt is the `salt` build option: the
+  manifest's `name` for the cwd's project, the canonical repo URL for a
+  dependency, and the first segment of the module id when neither applies.
+- Modules are hashed after the modules they call. The members of a require
+  cycle, sorted by id, are linked to each other as `__cycle_<i>`, and the
+  cycle is hashed as one text; member i's hash covers that hash and `i`, and
+  the cycle is then linked again under the final names.
 - Direct `require 'literal'` and `require("literal")` calls are
-  rewritten to `__mods.<derived>("literal")`.
+  rewritten to `__mods._<hash>("literal")`, so the id still reaches the
+  module's `...`.
 - `pcall(require, 'literal')` and `xpcall(require, handler, 'literal')` are
   rewritten so the `require` argument becomes a forwarding function; this keeps
   type inference through `pcall`.
@@ -153,21 +182,22 @@ explanation instead.
   lines.
 - A module that the Lua tree-sitter parser cannot parse also keeps its requires
   dynamic.
-- Every module function is a thin wrapper around one generic `__load(id, fn,
-  ...)`, which owns caching and cycle detection in a single `__loaded` table.
+- Every module function is a thin wrapper around one generic `__load(key,
+  name, fn, ...)`, which owns caching and cycle detection in a single `__loaded` table.
   The `fun(...): T` annotation carries each module's return type to the
   caller; a cache read before it is assigned would otherwise make every
   `require` of the bundle look nil-able. A module that returns nothing is
   cached as `true`, as `require` does. Wrappers are never reassigned, so
   `pcall` inference still has a stable function to look at.
-- The `__loaded` cache lives in `package.loaded` under
-  `nvim-bundle:<real path>:<line>`, so a file executed twice (`nvim -l`, then a
-  spec's `require` of the same file) builds each library module once; the line
-  keeps a nested bundle's cache apart. The entry's body is the named
-  `__entry(arg, ...)`: when the entry is already cached, the last line calls it
-  directly with an empty `arg`, because the first execution may still be
-  running it. The bundle reads `vim` through `rawget`, so the emitted code
-  type-checks without Neovim's stubs.
+- Each module is cached in `package.loaded` under `nvim-bundle/1:<hash>`,
+  with the hash from its name, and the loading
+  marker is `package.loaded['nvim-bundle/1']`. So two bundles that hold the
+  same code load it once, a file executed twice (`nvim -l`, then a spec's
+  `require` of the same file) builds each library module once, and a nested
+  bundle's different `util` stays apart. The `/1` versions this protocol.
+  The entry's body is the named `__entry(arg, ...)`: when the entry is already
+  cached, the last line calls it directly with an empty `arg`, because the
+  first execution may still be running it.
 - `build <entry>` ends the bundle with `return __mods.<field>(<id>)`, so
   requiring it behaves like requiring the module. `build` with no entry
   returns a registry of lazy loaders instead, named after the root's one
