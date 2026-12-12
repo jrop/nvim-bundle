@@ -292,18 +292,6 @@ nvim-bundle install owner/dep.nvim@main dep --root src --exclude '**/_test/**'
 `nvim-bundle.json` records them, so a later `nvim-bundle install` builds the
 dependency the same way.
 
-## Keep vendored files in sync in CI
-
-Run a frozen install before the tests:
-
-```sh
-nvim-bundle install --frozen
-```
-
-It exits with status 1 and names each dependency that would be resolved,
-restored, or removed, i.e., any vendored file that drifted from the lock.
-Without `--frozen`, the same command repairs `vendor/` instead.
-
 ## Update dependencies
 
 List what has a newer stable tag or branch head, then move to it:

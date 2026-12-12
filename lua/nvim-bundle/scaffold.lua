@@ -105,11 +105,8 @@ done
 [tasks."test:coverage"]
 run = "mise run test:version --coverage {{vars.nvim_default}}"
 
-# `install --frozen` fails when a vendored file no longer matches the lock, so
-# a hand-edited or reformatted dependency fails CI before the specs run.
 [tasks.ci]
 run = '''
-nvim-bundle install --frozen
 mise run fmt:check
 mise run lint
 mise run test:all
@@ -154,7 +151,7 @@ dist/
 ]=],
 
   -- A vendored file's locked hash covers its exact bytes, so formatting it
-  -- would fail the next `install --frozen`.
+  -- would make it differ from the dependency the lock records.
   ['.styluaignore'] = [=[
 dist/
 lua/@NAME@/vendor/

@@ -664,8 +664,8 @@ resolve that one entry again, while every other entry is left alone.
 The lock records the commit that was built and the file's `sha256`. So a
 missing file is restored by rebuilding that commit, not the tag or branch, and a
 moved tag or an advanced branch cannot change what comes back. When every hash
-already matches, `install` runs no git command at all, which keeps
-`install --frozen` in CI fast and offline.
+already matches, `install` runs no git command at all, so it is fast and works
+offline.
 
 ### Why the lock records `built_with`
 

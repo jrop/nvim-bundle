@@ -78,7 +78,7 @@ release, so every scaffold made by one release runs the same test runner.
 | `test:version [--coverage] <version>`   | the specs against one Neovim version, installed first        |
 | `test:all`                              | the specs against every version in `vars.nvim_versions`      |
 | `test:coverage`                         | `test` with line coverage                                    |
-| `ci`                                    | `nvim-bundle install --frozen`, `fmt:check`, `lint`, `test:all` |
+| `ci`                                    | `fmt:check`, `lint`, `test:all`                              |
 
 The versions the specs run against are set once, in `[vars]`.
 
