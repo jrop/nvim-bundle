@@ -1,9 +1,9 @@
-local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bundle/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvim-bundle/2:https://github.com/jrop/test.nvim@7a65c65efc7d3cbb71f284356c08ab843359a631:test/cli.lua", function(arg, ...) --- The `nvim -l <test.lua>` command line: find the spec files, run them, and
+local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bundle/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvim-bundle/2:https://github.com/jrop/test.nvim@ad7f531c963a0381e88dd5b9a8dabea9e3099589:test/cli.lua", function(arg, ...) --- The `nvim -l <test.lua>` command line: find the spec files, run them, and
 --- turn the result into an exit status.
 -- Only what parsing and recording need loads here; the runner loads after
 -- coverage starts, so a coverage run of this repository counts its lines.
-local args = require 'nvim-bundle.vendor.github+com.jrop.args+nvim@523ee68e6052.args'
-local coverage = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test.coverage'
+local args = require 'nvim-bundle.vendor.github+com.jrop.args+nvim@32d813a720b4.args'
+local coverage = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test.coverage'
 
 local M = {}
 
@@ -150,7 +150,7 @@ local function coverage_paths()
   if vim.fn.isdirectory 'lua' == 0 then return {} end
   local paths = vim.tbl_filter(
     function(path)
-      return path:match '%.lua$' and not path:find('/vendor/', 1, true) and not is_meta(path)
+      return vim.endswith(path, '.lua') and not path:find('/vendor/', 1, true) and not is_meta(path)
     end,
     vim.tbl_map(vim.fs.normalize, files_under 'lua')
   )
@@ -206,7 +206,7 @@ function M.main(argv)
   end
   local ok, parsed = pcall(args.parse, ARGS_SPEC, argv)
   if not ok then return usage_error(parsed) end
-  if parsed['--worker'] then return require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test.executor'.work(parsed['--worker']) end
+  if parsed['--worker'] then return require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test.executor'.work(parsed['--worker']) end
   local isolate_ok, isolated = pcall(isolation, parsed, assert(argv[0]))
   if not isolate_ok then return usage_error(isolated) end
   if parsed['--help'] then
@@ -229,18 +229,18 @@ function M.main(argv)
 
   -- Escape codes help a person at a terminal and clutter a pipe or a log, so
   -- they are on only for a terminal, unless --color asks for them anyway.
-  local paint = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test.color'(parsed['--color'] or vim.uv.guess_handle(1) == 'tty')
+  local paint = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test.color'(parsed['--color'] or vim.uv.guess_handle(1) == 'tty')
 
   if parsed['--coverage'] then coverage.start() end
-  local suite = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test.suite'
-  local executor = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test.executor'
+  local suite = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test.suite'
+  local executor = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test.executor'
   local run = suite.Suite.collect(paths)
   local filter = parsed['--filter']
   if filter then
     run = run:select(function(case) return suite.full_name(case):find(filter, 1, true) ~= nil end)
   end
   local execute = isolated and executor.spawner(isolated) or executor.in_process
-  local report = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test.report'.new(paint)
+  local report = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test.report'.new(paint)
   execute(run, function(event) report:event(event) end)
   report:summary()
   if parsed['--coverage'] then coverage.report(coverage.stop(), coverage_paths(), paint) end

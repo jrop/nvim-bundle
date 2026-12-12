@@ -1,4 +1,4 @@
-local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bundle/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvim-bundle/2:https://github.com/jrop/guard.nvim@765b719c33cc8af5901040b1c34a2c278b2675bb:guard.lua", function(arg, ...) -- vim: set ft=lua:
+local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bundle/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvim-bundle/2:https://github.com/jrop/guard.nvim@cba45337fb1cf0e33c704f93be0d98d996a198bb:guard.lua", function(arg, ...) -- vim: set ft=lua:
 -- guard: schema validation plus a LuaCATS type generator.
 --
 -- The module is unified: requiring it gives you the library, while running it
@@ -1220,7 +1220,7 @@ local function main(argv)
   -- A checkout resolves the vendored parser through package.path, while the
   -- released guard.lua has it inlined. If neither exists, this copy was moved
   -- without its parser, so name the artifact that does support the CLI.
-  local args_ok, args = pcall(function(...) return require 'nvim-bundle.vendor.github+com.jrop.args+nvim@d3f79feff8cd.args' end, 'guard.vendor.args')
+  local args_ok, args = pcall(function(...) return require 'nvim-bundle.vendor.github+com.jrop.args+nvim@32d813a720b4.args' end, 'guard.vendor.args')
   if not args_ok then fail 'args.nvim is not available; use the released guard.lua' end
 
   local parsed_ok, parsed = pcall(args.parse, ARGS_SPEC, argv)

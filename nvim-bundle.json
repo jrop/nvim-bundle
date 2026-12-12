@@ -2,19 +2,19 @@
   "dependencies": {
     "args": {
       "entry": "args",
-      "ref": "v0.1.1",
+      "ref": "v0.1.2",
       "repo": "jrop/args.nvim"
     },
     "guard": {
       "entry": "guard",
-      "ref": "v0.2.1",
+      "ref": "v0.2.4",
       "repo": "jrop/guard.nvim"
     }
   },
   "dev_dependencies": {
     "test": {
       "entry": "test",
-      "ref": "v0.4.3",
+      "ref": "v0.4.4",
       "repo": "jrop/test.nvim"
     }
   },

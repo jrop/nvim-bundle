@@ -11,7 +11,7 @@ if
   and __source:sub(1, 1) == '@'
   and vim.fn.fnamemodify(__source:sub(2), ':p') == vim.fn.fnamemodify(arg[0], ':p')
 then
-  arg[0] = vim.fs.dirname(__source:sub(2)) .. '/github+com/jrop/test+nvim@7a65c65efc7d/test/init.lua'
-  return __as(function() return require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test' end, dofile(arg[0]))
+  arg[0] = vim.fs.dirname(__source:sub(2)) .. '/github+com/jrop/test+nvim@ad7f531c963a/test/init.lua'
+  return __as(function() return require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test' end, dofile(arg[0]))
 end
-return require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test'
+return require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test'

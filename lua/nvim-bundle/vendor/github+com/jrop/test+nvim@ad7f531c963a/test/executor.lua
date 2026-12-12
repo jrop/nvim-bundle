@@ -1,4 +1,4 @@
-local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bundle/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvim-bundle/2:https://github.com/jrop/test.nvim@7a65c65efc7d3cbb71f284356c08ab843359a631:test/executor.lua", function(arg, ...) --- The executors: the two ways to run a suite, which emit the same events in
+local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bundle/2'] = __loading local __path = vim.uv.fs_realpath(debug.getinfo(1, 'S').source:sub(2)) local __main = __path ~= nil and arg ~= nil and arg[0] ~= nil and vim.uv.fs_realpath(arg[0]) == __path local __load = (function(key, body, ...) local cached = package.loaded[key] if cached == __loading then if __main then return body({}, ...) end error("loop or previous error loading module '" .. key .. "'", 2) end if cached ~= nil then return cached end package.loaded[key] = __loading if __main then vim.opt.rtp:prepend '.' end local value = body(__main and arg or {}, ...) if value == nil then value = true end package.loaded[key] = value return value end) --[[@as fun<T>(key: string, body: fun(arg: string[], ...): T, ...): T]] return __load("nvim-bundle/2:https://github.com/jrop/test.nvim@ad7f531c963a0381e88dd5b9a8dabea9e3099589:test/executor.lua", function(arg, ...) --- The executors: the two ways to run a suite, which emit the same events in
 --- the same order, so one report consumes either.
 ---
 --- 1. `in_process` runs the cases here. It is the only code that runs cases.
@@ -18,10 +18,10 @@ local __loading = package.loaded['nvim-bundle/2'] or {} package.loaded['nvim-bun
 --- A worker that dies early is diagnosed from the same files: the case it
 --- started without finishing fails with the reason, and every case it never
 --- reported fails with "did not run".
-local coverage = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test.coverage'
-local dto = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test.dto'
-local guard = require 'nvim-bundle.vendor.github+com.jrop.guard+nvim@765b719c33cc.guard'
-local suite = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@7a65c65efc7d.test.suite'
+local coverage = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test.coverage'
+local dto = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test.dto'
+local guard = require 'nvim-bundle.vendor.github+com.jrop.guard+nvim@cba45337fb1c.guard'
+local suite = require 'nvim-bundle.vendor.github+com.jrop.test+nvim@ad7f531c963a.test.suite'
 
 local M = {}
 
