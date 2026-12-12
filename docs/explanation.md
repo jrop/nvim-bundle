@@ -111,7 +111,9 @@ example of this is guard, which nvim-bundle vendors and which has its own CLI:
 
 The bundle cannot make the source paths differ again, so it changes the other
 side of the comparison instead. Every module except the returned one begins
-with `local arg = {}`, and in a registry every module does:
+with `local arg = {}`. (In [`fs` storage](#why-fs-storage-exists), each
+module has its own file, and its loader passes `arg` only to the module that
+is the script; every other module receives an empty table.)
 
 - The local shadows the global lexically, so it also covers a check made after
   the module loads, and it reaches every module of a nested bundle. The
@@ -224,9 +226,8 @@ does:
    in turn. A `canvas` that calls a different `canvas.color` therefore gets a
    different name, although its source is the same. The hashed text always
    writes a linked require in one form, `require '<placeholder>.<hash>'`, and
-   never the bundle's `__mods._<hash>("<id>")`, so a module gets one hash
-   whether it is bundled or stored as [`fs`](#why-fs-storage-exists), and the
-   id in the call is not part of it.
+   never the bundle's `__mods._<hash>("<id>")`, so the id in the call is not
+   part of it.
 2. The entry receives the script's `arg`, while a library receives an empty
    one, so the hash covers each module's role.
 3. The hash is taken after `--define` and dead-code removal, so two builds
@@ -261,7 +262,9 @@ keeps state, such as the options from a `setup` call, keeps one copy for
 every bundle that loads it, so the last `setup` wins. Each bundle still
 carries and compiles its own copy of the code; sharing saves running the
 module and the state that running it creates. [`fs`
-storage](#why-fs-storage-exists) saves the disk as well.
+storage](#why-fs-storage-exists) saves the disk as well, although an `fs`
+module and a bundled one never share an instance, because they are cached
+under different keys.
 
 Every bundle reads and writes these `package.loaded` entries and the loading
 marker in `package.loaded['nvim-bundle/1']`. Bundles from different
@@ -511,21 +514,40 @@ module cache. See [`TODO.md`](../TODO.md) for what deduplicating would need.
 
 A bundle shares memory but not disk: two plugins that vendor one library each
 carry a full copy, and Neovim compiles both. `fs` storage keeps one file per
-module, named after the module's hash, so a project that vendors the library
-twice holds and compiles its modules once. An example is two dependencies
-that both bundle `canvas.nvim` at one commit: with `--fs`, the registry holds
+module, named after where its source came from, so a project that vendors
+the library twice holds and compiles its modules once. An example is two
+dependencies that both vendor `canvas.nvim` at one commit: the registry holds
 each `canvas` module once, and both shims reach the same files.
 
-The name is the hash of the content, so a registry file checks itself. Its
-name must equal the hash of its body, so an edited file fails the check and is
-rebuilt. The lock therefore needs only one hash per dependency, the shim's
-`root_hash`, because the shim names the hashes of the modules it reaches, and
-those name theirs.
+`fs` is the default because a registry file reads like the source it came
+from. Its path names the repository, the commit, and the source file, e.g.
+`github+com/jrop/canvas+nvim@3f2a91c0d4e5/canvas/color.lua`, and its code
+keeps the source file's line numbers. So an error in a vendored module reads
+`…/canvas+nvim@3f2a91c0d4e5/canvas/color.lua:12: …`, which names the
+dependency, its version, and the line to open.
+
+A repository and a commit name one source tree, so they make a unique name
+without a hash of the content. Two things keep that name honest:
+
+1. The lock records the sha256 of every file a dependency wrote, so an edited
+   file fails the check and is rebuilt.
+2. Two commits of one repository get two folders, so two dependencies that
+   lock different versions of `canvas` keep both.
 
 Files are shared, so `remove` cannot delete a dependency's files by name.
-Instead, every command that changes `vendor/` keeps the files that some
-shim reaches and deletes the rest, as a garbage collector keeps what its roots
-reach.
+Instead, every command that changes `vendor/` compares the lock before and
+after: a file that some entry recorded before and no entry records now is
+deleted. Registry files share `vendor/` with shims and with any hand-written
+module, so the lock, not a folder, says which files nvim-bundle owns.
+
+A registry file keeps the module's code on its source lines by fitting the
+loader on line 1, before the module's first line: `return __load(<key>,
+function(arg, ...) <first line of the module>`. The module's code is the
+function the loader calls. The loader carries the module's type to callers
+through a generic, and the analyzer drops that type when the function is a
+local variable but keeps it when the function is written inline. A one-line
+loader has no room for `---@generic` lines, so it is cast inline to a generic
+function type instead.
 
 A shim changes nothing when it is required, because the Neovim that requires
 it already has the project on `runtimepath`, so the registry is found. A shim
@@ -544,20 +566,28 @@ what a bundle's entry does:
    `dofile`, not `require`, so Lua itself never sees that require as a
    loop.
 
+A type checker reads both of the shim's returns, and it types an untyped
+`dofile` as `any`. An example of this is a project that calls `dep.new()`
+when `dep` exports only `dep.buffer()`: the module's type is the union of
+`any` and the entry's class, i.e., `any`, so emmylua checks no call to it.
+So the shim passes the `dofile` result through a generic helper whose other
+argument is a function that returns the `require` of the entry. The helper's
+return type is then the entry's type, and the function never runs.
+
 ### Why a dependency's manifest decides what it vendors
 
 A dependency that uses nvim-bundle vendors its own dependencies, and its
-manifest and lock say exactly which ones and at which commits. So `install
---fs` builds each of them from source at the locked commit, also as `fs`, and
+manifest and lock say exactly which ones and at which commits. So `install`
+builds each of them from source at the locked commit, also as `fs`, and
 leaves the dependency's vendored copies out of its build. An example is a
-dependency that vendors `inner` as one bundle: `install --fs` builds `inner`
-from source, and the dependency's `require '<its name>.vendor.inner'` links to
-the registry modules just built.
+dependency that vendors `inner` as one bundle: `install` builds `inner` from
+source, and the dependency's `require '<its name>.vendor.inner'` links to the
+registry modules just built.
 
 The alternative is to take a vendored bundle apart, which needs a bundle
 format that records where each module begins and ends. The manifest makes
-that unnecessary: the same commit built the same way gives the same hashes, so
-two dependencies that lock one library share its files without nvim-bundle
+that unnecessary: the same commit gives the same registry folder, so two
+dependencies that lock one library share its files without nvim-bundle
 reading either bundle.
 
 ### Why the manifest and the lock are validated on load

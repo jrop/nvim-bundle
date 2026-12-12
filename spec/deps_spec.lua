@@ -17,11 +17,20 @@ local install = h.install
 
 after_each(h.remove_created)
 
+--- A project whose dependencies are bundles, which these cases are about.
+--- @param files table<string, string>?
+--- @return string
+local function bundle_project(files)
+  files = files or { ['lua/myplug/init.lua'] = 'return {}\n' }
+  files['nvim-bundle.json'] = vim.json.encode { storage = 'bundle' }
+  return fixture(files)
+end
+
 describe('install', function()
   it('silences diagnostics in the vendored file, under its locked hash', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { dep.url .. '@v1.0.0' })
 
     local vendored = slurp(project .. '/lua/myplug/vendor/dep.lua')
@@ -37,7 +46,7 @@ describe('install', function()
       ['lua/dep/init.lua'] = 'return { util = require "dep.util" }\n',
       ['lua/dep/util.lua'] = 'return "dep-util"\n',
     }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
 
     install(project, { dep.url .. '@v1.0.0' })
 
@@ -47,6 +56,7 @@ describe('install', function()
     assert.equal(load_bundle(vendored)()['dep']().util, 'dep-util')
     assert.deep_equal(read_json(project .. '/nvim-bundle.json'), {
       name = 'myplug',
+      storage = 'bundle',
       dependencies = { dep = dep.url .. '@v1.0.0' },
     })
     assert.deep_equal(read_json(project .. '/nvim-bundle.lock.json'), {
@@ -73,7 +83,7 @@ describe('install', function()
       },
       ['lua/dep/init.lua'] = 'return "dep"\n',
     }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { dep.url .. '@v1.0.0' })
 
     local vendored = project .. '/lua/myplug/vendor/dep.lua'
@@ -92,7 +102,7 @@ describe('install', function()
       GIT_CONFIG_KEY_0 = 'url.file://' .. hub .. '/.insteadOf',
       GIT_CONFIG_VALUE_0 = 'https://github.com/',
     }
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
 
     install(project, { 'jrop/dep.nvim@v1.0.0' }, env)
 
@@ -109,7 +119,7 @@ describe('install', function()
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.2.0"\n' }, 'v0.2.0')
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.10.0"\n' }, 'v0.10.0')
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.11.0-rc1"\n' }, 'v0.11.0-rc1')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
 
     install(project, { dep.url })
 
@@ -120,7 +130,7 @@ describe('install', function()
   it('follows a branch named after @', function()
     local dep = remote()
     local old = dep.commit { ['lua/dep/init.lua'] = 'return "old"\n' }
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { dep.url .. '@main' })
 
     local locked = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep
@@ -141,7 +151,7 @@ describe('install', function()
     local dep = remote()
     local first = dep.commit { ['lua/dep/init.lua'] = 'return "first"\n' }
     dep.commit { ['lua/dep/init.lua'] = 'return "second"\n' }
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
 
     install(project, { dep.url .. '@' .. first })
 
@@ -158,7 +168,7 @@ describe('install', function()
     dep.commit({ ['lua/dep/init.lua'] = 'return "tag"\n' }, 'same')
     dep.commit { ['lua/dep/init.lua'] = 'return "branch"\n' }
     dep.branch 'same'
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
 
     install(project, { dep.url .. '@same' })
 
@@ -169,7 +179,7 @@ describe('install', function()
   it('rejects an @ref that is neither a tag nor a branch', function()
     local dep = remote()
     dep.commit { ['lua/dep/init.lua'] = 'return "dep"\n' }
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
 
     run_fail(
       { '-C', project, 'install', dep.url .. '@nope' },
@@ -184,7 +194,7 @@ describe('install', function()
       ['src/dep/core.lua'] = 'return "core"\n',
       ['src/dep/_test/core_spec.lua'] = 'error "bundled a test"\n',
     }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
 
     local proc = cli {
       '-C',
@@ -233,8 +243,9 @@ describe('install', function()
       ['src/dep/init.lua'] = 'return { core = require "dep.core" }\n',
       ['src/dep/core.lua'] = 'return "core"\n',
     }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     write_json(project .. '/nvim-bundle.json', {
+      storage = 'bundle',
       dependencies = {
         dep = { repo = dep.url, ref = 'v1.0.0', root = 'src', entry = 'dep.core' },
       },
@@ -248,7 +259,7 @@ describe('install', function()
   it('refuses to overwrite a vendored file that install did not create', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture {
+    local project = bundle_project {
       ['lua/myplug/init.lua'] = 'return {}\n',
       ['lua/myplug/vendor/dep.lua'] = 'return "mine"\n',
     }
@@ -263,7 +274,7 @@ describe('install', function()
   it('overwrites a vendored file that install did not create under --force', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture {
+    local project = bundle_project {
       ['lua/myplug/init.lua'] = 'return {}\n',
       ['lua/myplug/vendor/dep.lua'] = 'return "mine"\n',
     }
@@ -279,13 +290,14 @@ describe('dev dependencies', function()
   it('records a dependency installed with --dev under dev_dependencies', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
 
     install(project, { '--dev', dep.url .. '@v1.0.0' })
 
     assert.equal(require_vendored(project, 'dep'), 'dep')
     assert.deep_equal(read_json(project .. '/nvim-bundle.json'), {
       name = 'myplug',
+      storage = 'bundle',
       dependencies = {},
       dev_dependencies = { dep = dep.url .. '@v1.0.0' },
     })
@@ -294,7 +306,7 @@ describe('dev dependencies', function()
   it('moves an alias installed again without --dev back to dependencies', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { '--dev', dep.url .. '@v1.0.0' })
 
     install(project, { dep.url .. '@v1.0.0' })
@@ -307,7 +319,7 @@ describe('dev dependencies', function()
   it('restores a missing dev dependency without moving it', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { '--dev', dep.url .. '@v1.0.0' })
     os.remove(project .. '/lua/myplug/vendor/dep.lua')
 
@@ -322,7 +334,7 @@ describe('dev dependencies', function()
   it('updates a dev dependency and keeps it under dev_dependencies', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.1.0"\n' }, 'v0.1.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { '--dev', dep.url .. '@v0.1.0' })
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.2.0"\n' }, 'v0.2.0')
 
@@ -341,7 +353,7 @@ describe('dev dependencies', function()
   it('removes a dev dependency', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { '--dev', dep.url .. '@v1.0.0' })
 
     local proc = cli { '-C', project, 'remove', 'dep' }
@@ -364,7 +376,7 @@ describe('dev dependencies', function()
       ['lua/dep/vendor/args.lua'] = 'return "args"\n',
       ['lua/dep/vendor/test.lua'] = 'return "test"\n',
     }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
 
     install(project, { dep.url .. '@v1.0.0' })
 
@@ -378,7 +390,7 @@ describe('install without arguments', function()
   it('rebuilds a missing vendored file from its locked commit', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "original"\n' }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { dep.url .. '@v1.0.0' })
     local vendored = project .. '/lua/myplug/vendor/dep.lua'
     local original = slurp(vendored)
@@ -395,7 +407,7 @@ describe('install without arguments', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.1.0"\n' }, 'v0.1.0')
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.2.0"\n' }, 'v0.2.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { dep.url .. '@v0.1.0' })
 
     local manifest = read_json(project .. '/nvim-bundle.json')
@@ -410,7 +422,7 @@ describe('install without arguments', function()
   it('needs no network when every vendored file matches the lock', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { dep.url .. '@v1.0.0' })
     vim.fn.delete((dep.url:gsub('^file://', '')), 'rf')
 
@@ -422,7 +434,7 @@ describe('install without arguments', function()
   it('fails under --frozen instead of changing anything', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { dep.url .. '@v1.0.0' })
     install(project, { '--frozen' })
 
@@ -441,7 +453,7 @@ describe('install without arguments', function()
     local keep, drop = remote(), remote()
     keep.commit({ ['lua/keep/init.lua'] = 'return "keep"\n' }, 'v1.0.0')
     drop.commit({ ['lua/drop/init.lua'] = 'return "drop"\n' }, 'v1.0.0')
-    local project = fixture {
+    local project = bundle_project {
       ['lua/myplug/init.lua'] = 'return {}\n',
       ['lua/myplug/vendor/handwritten.lua'] = 'return "mine"\n',
     }
@@ -449,6 +461,7 @@ describe('install without arguments', function()
     install(project, { drop.url .. '@v1.0.0' })
 
     write_json(project .. '/nvim-bundle.json', {
+      storage = 'bundle',
       name = 'myplug',
       dependencies = { keep = keep.url .. '@v1.0.0' },
     })
@@ -469,7 +482,7 @@ describe('remove', function()
   it('deletes the vendored file and both entries', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "dep"\n' }, 'v1.0.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { dep.url .. '@v1.0.0' })
 
     local proc = cli { '-C', project, 'remove', 'dep' }
@@ -491,7 +504,7 @@ describe('update', function()
     local dep = remote()
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.1.0"\n' }, 'v0.1.0')
     dep.commit({ ['lua/dep/init.lua'] = 'return "v0.2.0"\n' }, 'v0.2.0')
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     install(project, { dep.url .. '@v0.1.0' })
 
     local proc = cli { '-C', project, 'update' }
@@ -506,8 +519,9 @@ describe('update', function()
     local tracked, pinned = remote(), remote()
     local old = tracked.commit { ['lua/tracked/init.lua'] = 'return "old"\n' }
     local rev = pinned.commit { ['lua/pinned/init.lua'] = 'return "pinned"\n' }
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     write_json(project .. '/nvim-bundle.json', {
+      storage = 'bundle',
       dependencies = {
         tracked = tracked.url .. '@main',
         pinned = pinned.url .. '@' .. rev,
@@ -533,8 +547,9 @@ describe('outdated', function()
     tagged.commit({ ['lua/tagged/init.lua'] = 'return 2\n' }, 'v0.2.0')
     local old = tracked.commit { ['lua/tracked/init.lua'] = 'return 1\n' }
     local rev = pinned.commit { ['lua/pinned/init.lua'] = 'return 1\n' }
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local project = bundle_project()
     write_json(project .. '/nvim-bundle.json', {
+      storage = 'bundle',
       dependencies = {
         tagged = tagged.url .. '@v0.1.0',
         tracked = tracked.url .. '@main',
@@ -562,15 +577,19 @@ end)
 
 describe('ls', function()
   --- A tagged repository whose package `name` vendors each of `vendored`, a
-  --- list of `{ package, its repository, extra install args }`, the way a
-  --- library that uses nvim-bundle commits its `vendor/` directory.
+  --- list of `{ package, its repository }`, with `storage`, the way a library
+  --- that uses nvim-bundle commits its `vendor/` directory.
+  --- @param storage 'bundle'|'fs'
   --- @param name string
-  --- @param vendored { [1]: string, [2]: spec.helpers.Remote, [3]: string[] }[]
+  --- @param vendored { [1]: string, [2]: spec.helpers.Remote }[]
   --- @return spec.helpers.Remote
-  local function library(name, vendored)
-    local dir = fixture { [('lua/%s/init.lua'):format(name)] = 'return {}\n' }
+  local function library(storage, name, vendored)
+    local dir = fixture {
+      [('lua/%s/init.lua'):format(name)] = 'return {}\n',
+      ['nvim-bundle.json'] = vim.json.encode { storage = storage },
+    }
     for _, dep in ipairs(vendored) do
-      install(dir, vim.list_extend({ dep[2].url .. '@v1.0.0', dep[1] }, dep[3]))
+      install(dir, { dep[2].url .. '@v1.0.0', dep[1] })
     end
     local repo = remote(dir)
     repo.commit({}, 'v1.0.0')
@@ -586,9 +605,9 @@ describe('ls', function()
   end
 
   it('prints the dependencies that each dependency vendors, from the lock', function()
-    local mid = library('mid', { { 'leaf', leaf 'leaf', {} } })
-    local outer = library('outer', { { 'mid', mid, {} } })
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local mid = library('bundle', 'mid', { { 'leaf', leaf 'leaf' } })
+    local outer = library('bundle', 'outer', { { 'mid', mid } })
+    local project = bundle_project()
     install(project, { outer.url .. '@v1.0.0', 'outer' })
 
     local proc = cli { '-C', project, 'ls' }
@@ -608,11 +627,10 @@ describe('ls', function()
 
   it('labels an fs dependency whose files another fs dependency already holds', function()
     local shared = leaf 'shared'
-    local outer = library('outer', { { 'shared', shared, { '--fs' } } })
+    local outer = library('fs', 'outer', { { 'shared', shared } })
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { outer.url .. '@v1.0.0', 'outer', '--fs' })
-    install(project, { shared.url .. '@v1.0.0', 'shared', '--fs' })
-    install(project, { shared.url .. '@v1.0.0', 'shared', '--as', 'copy' })
+    install(project, { outer.url .. '@v1.0.0', 'outer' })
+    install(project, { shared.url .. '@v1.0.0', 'shared' })
 
     local proc = cli { '-C', project, 'ls' }
 
@@ -621,7 +639,6 @@ describe('ls', function()
       proc.stdout,
       table.concat({
         'myplug',
-        '├── copy@v1.0.0',
         '├── outer@v1.0.0',
         '│   └── shared@v1.0.0',
         '└── shared@v1.0.0 deduped',
@@ -632,8 +649,8 @@ describe('ls', function()
 
   it('labels no bundled copy as deduped, because a bundle shares no files', function()
     local shared = leaf 'shared'
-    local outer = library('outer', { { 'shared', shared, {} } })
-    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    local outer = library('bundle', 'outer', { { 'shared', shared } })
+    local project = bundle_project()
     install(project, { outer.url .. '@v1.0.0', 'outer' })
     install(project, { shared.url .. '@v1.0.0', 'shared' })
 

@@ -33,10 +33,11 @@ local function run_in(project, lua)
 end
 
 --- @param project string
---- @return string[] the registry's file names, sorted
+--- @return string[] the registry files, i.e. the files in `vendor/`'s folders, relative to `vendor/`, sorted
 local function registry_files(project)
-  local paths = vim.fn.glob(project .. '/lua/myplug/vendor/__registry/*.lua', false, true)
-  local names = vim.tbl_map(function(path) return vim.fs.basename(path) end, paths)
+  local dir = project .. '/lua/myplug/vendor/'
+  local paths = vim.fn.glob(dir .. '*/**/*.lua', false, true)
+  local names = vim.tbl_map(function(path) return path:sub(#dir + 1) end, paths)
   table.sort(names)
   return names
 end
@@ -58,9 +59,9 @@ describe('fs storage', function()
     two.commit(package_files 'two', 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
 
-    install(project, { one.url .. '@v1.0.0', 'one', '--fs' })
-    install(project, { one.url .. '@v1.0.0', 'one', '--fs', '--as', 'again' })
-    install(project, { two.url .. '@v1.0.0', 'two', '--fs' })
+    install(project, { one.url .. '@v1.0.0', 'one' })
+    install(project, { one.url .. '@v1.0.0', 'one', '--as', 'again' })
+    install(project, { two.url .. '@v1.0.0', 'two' })
 
     assert.equal(#registry_files(project), 4)
     local stdout = run_in(
@@ -75,25 +76,73 @@ describe('fs storage', function()
     assert.equal(stdout, 'true false')
   end)
 
-  it('records fs storage in the manifest and a root hash in the lock', function()
+  it('stores dependencies as fs by default, and locks the hash of each file', function()
     local dep = remote()
     dep.commit(package_files 'dep', 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
 
-    install(project, { dep.url .. '@v1.0.0', 'dep', '--fs' })
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
 
     local manifest = read_json(project .. '/nvim-bundle.json')
-    assert.deep_equal(
-      manifest.dependencies.dep,
-      { repo = dep.url, ref = 'v1.0.0', entry = 'dep', storage = 'fs' }
-    )
+    assert.deep_equal(manifest.dependencies.dep, { repo = dep.url, ref = 'v1.0.0', entry = 'dep' })
     local locked = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep
     assert.equal(locked.storage, 'fs')
-    assert.matches(locked.root_hash, '^' .. ('%x'):rep(32) .. '$')
     assert.is_nil(locked.sha256)
+    local paths = { 'lua/myplug/vendor/dep.lua' }
+    for _, name in ipairs(registry_files(project)) do
+      paths[#paths + 1] = 'lua/myplug/vendor/' .. name
+    end
+    table.sort(paths)
+    local recorded = vim.tbl_keys(locked.files)
+    table.sort(recorded)
+    assert.deep_equal(recorded, paths)
+    for path, sha256 in pairs(locked.files) do
+      assert.equal(sha256, vim.fn.sha256(slurp(project .. '/' .. path)))
+    end
     local shim = slurp(project .. '/lua/myplug/vendor/dep.lua')
     assert.equal(shim:sub(1, 23), '---@diagnostic disable\n')
-    assert.matches(shim, "require 'myplug%.vendor%.__registry%.%x+'")
+  end)
+
+  it('names each registry file after its repository, commit, and source path', function()
+    local hub = fixture {}
+    local dep = remote(hub .. '/jrop/dep.nvim')
+    local commit = dep.commit(package_files 'dep', 'v1.0.0')
+    local env = {
+      GIT_CONFIG_COUNT = '1',
+      GIT_CONFIG_KEY_0 = 'url.file://' .. hub .. '/.insteadOf',
+      GIT_CONFIG_VALUE_0 = 'https://github.com/',
+    }
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+
+    install(project, { 'jrop/dep.nvim@v1.0.0', 'dep' }, env)
+
+    local folder = 'github+com/jrop/dep+nvim@' .. commit:sub(1, 12)
+    assert.deep_equal(
+      registry_files(project),
+      { folder .. '/dep/init.lua', folder .. '/dep/util.lua' }
+    )
+    local shim = slurp(project .. '/lua/myplug/vendor/dep.lua')
+    assert.contains(
+      shim,
+      "require 'myplug.vendor.github+com.jrop.dep+nvim@" .. commit:sub(1, 12) .. ".dep'"
+    )
+  end)
+
+  it('reports the line of the source file when a registry module fails', function()
+    local dep = remote()
+    dep.commit({
+      ['lua/dep/init.lua'] = 'return { util = require "dep.util" }\n',
+      ['lua/dep/util.lua'] = 'local M = {}\nerror "boom"\nreturn M\n',
+    }, 'v1.0.0')
+    local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+
+    local stdout = run_in(
+      project,
+      'local _, err = pcall(require, "myplug.vendor.dep") io.stdout:write(tostring(err))'
+    )
+
+    assert.matches(stdout, '/dep/util%.lua:2: boom')
   end)
 
   it('runs the entry as the script when its shim is run with nvim -l', function()
@@ -103,16 +152,16 @@ describe('fs storage', function()
         'local M = {}',
         'function M.main() io.stdout:write("main ", require "dep.util") end'
       ),
-      ['lua/dep/util.lua'] = 'return "util"\n',
+      ['lua/dep/util.lua'] = 'return "util " .. #arg\n',
     }, 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { dep.url .. '@v1.0.0', 'dep', '--fs' })
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
 
-    local cmd = { 'nvim', '--clean', '-l', 'lua/myplug/vendor/dep.lua' }
+    local cmd = { 'nvim', '--clean', '-l', 'lua/myplug/vendor/dep.lua', 'extra' }
     local proc = vim.system(cmd, { cwd = project, text = true }):wait()
 
     assert.equal(proc.code, 0, proc.stderr)
-    assert.equal(proc.stdout, 'main util')
+    assert.equal(proc.stdout, 'main util 0')
     local required = run_in(project, 'require "myplug.vendor.dep" io.stdout:write("quiet")')
     assert.equal(required, 'quiet')
   end)
@@ -126,7 +175,7 @@ describe('fs storage', function()
       ),
     }, 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { dep.url .. '@v1.0.0', 'dep', '--fs' })
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
 
     local cmd = { 'nvim', '--clean', '-l', 'lua/myplug/vendor/dep.lua' }
     local proc = vim.system(cmd, { cwd = project, text = true }):wait()
@@ -142,7 +191,7 @@ describe('fs storage', function()
       ['lua/dep/util.lua'] = 'return { entry = function() return require "dep" end }\n',
     }, 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { dep.url .. '@v1.0.0', 'dep', '--fs' })
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
 
     local stdout = run_in(
       project,
@@ -155,7 +204,7 @@ describe('fs storage', function()
     local dep = remote()
     dep.commit(package_files 'dep', 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { dep.url .. '@v1.0.0', '--fs' })
+    install(project, { dep.url .. '@v1.0.0' })
 
     local stdout = run_in(
       project,
@@ -169,14 +218,33 @@ describe('fs storage', function()
     one.commit(package_files 'one', 'v1.0.0')
     two.commit(package_files 'two', 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { one.url .. '@v1.0.0', 'one', '--fs' })
+    install(project, { one.url .. '@v1.0.0', 'one' })
     local only_one = registry_files(project)
-    install(project, { two.url .. '@v1.0.0', 'two', '--fs' })
+    install(project, { two.url .. '@v1.0.0', 'two' })
 
     local proc = cli { '-C', project, 'remove', 'two' }
 
     assert.equal(proc.code, 0, proc.stderr)
     assert.deep_equal(registry_files(project), only_one)
+    local folders = vim.fn.glob(project .. '/lua/myplug/vendor/**/', false, true)
+    for _, folder in ipairs(folders) do
+      assert.ok(#vim.fn.glob(folder .. '*', false, true) > 0, folder .. ' is empty')
+    end
+  end)
+
+  it('deletes only the files that install wrote', function()
+    local dep = remote()
+    dep.commit(package_files 'dep', 'v1.0.0')
+    local project = fixture {
+      ['lua/myplug/init.lua'] = 'return {}\n',
+      ['lua/myplug/vendor/mine/util.lua'] = 'return "mine"\n',
+    }
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+
+    local proc = cli { '-C', project, 'remove', 'dep' }
+
+    assert.equal(proc.code, 0, proc.stderr)
+    assert.deep_equal(registry_files(project), { 'mine/util.lua' })
   end)
 
   it('replaces the registry files of an fs dependency that update moves', function()
@@ -184,9 +252,9 @@ describe('fs storage', function()
     dep.commit(package_files 'dep', 'v1.0.0')
     dep.commit({ ['lua/dep/util.lua'] = 'return { version = 2 }\n' }, 'v2.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { dep.url .. '@v1.0.0', 'dep', '--fs' })
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
     local before = registry_files(project)
-    local root_hash = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep.root_hash
+    local files = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep.files
 
     local proc = cli { '-C', project, 'update' }
 
@@ -198,7 +266,7 @@ describe('fs storage', function()
     end
     local locked = read_json(project .. '/nvim-bundle.lock.json').dependencies.dep
     assert.equal(locked.ref, 'v2.0.0')
-    assert.not_equal(locked.root_hash, root_hash)
+    assert.not_deep_equal(locked.files, files)
     local stdout = run_in(project, 'io.stdout:write(require("myplug.vendor.dep").util.version)')
     assert.equal(stdout, '2')
   end)
@@ -207,8 +275,8 @@ describe('fs storage', function()
     local dep = remote()
     dep.commit(package_files 'dep', 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { dep.url .. '@v1.0.0', 'dep', '--fs' })
-    local dir = project .. '/lua/myplug/vendor/__registry/'
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    local dir = project .. '/lua/myplug/vendor/'
     local names = registry_files(project)
     local edited = slurp(dir .. names[1])
     local f = assert(io.open(dir .. names[1], 'ab'))
@@ -228,7 +296,7 @@ describe('fs storage', function()
     local dep = remote()
     dep.commit(package_files 'dep', 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { dep.url .. '@v1.0.0', 'dep', '--fs' })
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
 
     local proc = cli { '-C', project, 'install', '--frozen' }
 
@@ -241,7 +309,7 @@ describe('fs storage', function()
     local project = fixture {
       ['lua/myplug/init.lua'] = 'return require("myplug.vendor.dep").util\n',
     }
-    install(project, { dep.url .. '@v1.0.0', 'dep', '--fs' })
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
     local out = project .. '-out/myplug.lua'
 
     run_ok { '-C', project, 'build', '--out', out, 'myplug' }
@@ -254,8 +322,8 @@ describe('fs storage', function()
     dep.commit(package_files 'dep', 'v1.0.0')
     tool.commit(package_files 'tool', 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
-    install(project, { dep.url .. '@v1.0.0', 'dep', '--fs' })
-    install(project, { tool.url .. '@v1.0.0', 'tool', '--fs', '--dev' })
+    install(project, { dep.url .. '@v1.0.0', 'dep' })
+    install(project, { tool.url .. '@v1.0.0', 'tool', '--dev' })
     local out = project .. '-out/myplug.lua'
 
     local result = run_ok { '-C', project, 'build', '--out', out }
@@ -273,18 +341,18 @@ describe('fs storage', function()
     local outer_dir = fixture {
       ['lua/outer/init.lua'] = 'return { inner = require "outer.vendor.inner" }\n',
     }
-    install(outer_dir, { inner.url .. '@v1.0.0', 'inner', '--fs' })
+    install(outer_dir, { inner.url .. '@v1.0.0', 'inner' })
     local outer = remote(outer_dir)
     outer.commit({}, 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
 
-    install(project, { outer.url .. '@v1.0.0', 'outer', '--fs' })
+    install(project, { outer.url .. '@v1.0.0', 'outer' })
     local with_outer = registry_files(project)
-    install(project, { inner.url .. '@v1.0.0', 'inner', '--fs' })
+    install(project, { inner.url .. '@v1.0.0', 'inner' })
 
-    local inner_files = vim.fn.glob(outer_dir .. '/lua/outer/vendor/__registry/*.lua', false, true)
-    for _, path in ipairs(inner_files) do
-      assert.ok(vim.tbl_contains(with_outer, vim.fs.basename(path)), path)
+    local inner_dir = outer_dir .. '/lua/outer/vendor/'
+    for _, path in ipairs(vim.fn.glob(inner_dir .. '*/**/*.lua', false, true)) do
+      assert.ok(vim.tbl_contains(with_outer, path:sub(#inner_dir + 1)), path)
     end
     assert.deep_equal(registry_files(project), with_outer)
     local stdout = run_in(
@@ -303,15 +371,16 @@ describe('fs storage', function()
     inner.commit(package_files 'inner', 'v1.0.0')
     local outer_dir = fixture {
       ['lua/outer/init.lua'] = 'return { inner = require "outer.vendor.inner" }\n',
+      ['nvim-bundle.json'] = vim.json.encode { storage = 'bundle' },
     }
     install(outer_dir, { inner.url .. '@v1.0.0', 'inner' })
     local outer = remote(outer_dir)
     outer.commit({}, 'v1.0.0')
     local project = fixture { ['lua/myplug/init.lua'] = 'return {}\n' }
 
-    install(project, { outer.url .. '@v1.0.0', 'outer', '--fs' })
+    install(project, { outer.url .. '@v1.0.0', 'outer' })
     local with_outer = registry_files(project)
-    install(project, { inner.url .. '@v1.0.0', 'inner', '--fs' })
+    install(project, { inner.url .. '@v1.0.0', 'inner' })
 
     assert.deep_equal(registry_files(project), with_outer)
     local stdout = run_in(

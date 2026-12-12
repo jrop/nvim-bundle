@@ -61,25 +61,37 @@ nvim --clean -l lua/nvim-bundle/vendor/test.lua --filter 'dev dependencies'
   the dependency vendors itself under `dependencies`, keyed by alias path
   (`inner/leaf`), because guard has no recursive schema. Every dependency is a git repository built from source: it parses
   each manifest entry once into a dependency value and owns the manifest and
-  lock entries. Every vendored file starts with `---@diagnostic disable`, and
-  its locked `sha256` covers that line. A dev dependency
+  lock entries. Every bundle starts with `---@diagnostic disable`, and its
+  locked `sha256` covers that line; every `fs` file silences its diagnostics
+  too. A dev dependency
   (`dev_dependencies`) is vendored and managed like any other; `dev_excludes`
   turns a project's dev dependencies into excludes, which the `build` CLI
   applies to the cwd's project and `install` applies to a dependency's
   checkout. The lock records no dev flag: the manifest section is the one
-  source. A dependency with `"storage": "fs"` (`install --fs`) is linked by
-  `build.link` instead of bundled: one file per module in
-  `lua/<name>/vendor/__registry/<hash>.lua`, plus a shim at
-  `vendor/<alias>.lua`, with the shim's `root_hash` in the lock. Its own
-  manifest is authoritative: its runtime dependencies are built from source at
-  their locked commits, also as `fs`, and its vendored files are excluded.
-  Every command that changes `vendor/` deletes the registry files no `fs`
-  shim reaches.
-- **`lua/nvim-bundle/registry.lua`** - `fs` storage's file formats: the
-  hash, the canonical require text, a registry file's frontmatter and
-  wrapper (`render`, `parse`), the shim, the shim's `root` hash, and
-  `verify`, which checks that each registry file's name is its content's
-  hash. A cycle member is checked through its `-- cycle=` line.
+  source. The manifest's top-level `storage` applies to every dependency:
+  `fs` (the default) or `bundle`. An `fs` dependency is linked by
+  `build.link` instead of bundled: one file per module at
+  `lua/<name>/vendor/<host>/<owner>/<repo>@<commit:12>/<path>`
+  (`.` encoded as `+`, other characters outside `[A-Za-z0-9_-]`
+  percent-encoded), plus a shim at `vendor/<alias>.lua`, with each file's
+  sha256 under `files` in the lock. Its own manifest is authoritative: its
+  runtime dependencies are built from source at their locked commits, also
+  as `fs`, and its vendored files are excluded. Every command that changes
+  `vendor/` deletes the `fs` files the lock recorded when it started and no
+  longer records, and the folders that leaves empty; a file install did not
+  write is never deleted.
+- **`lua/nvim-bundle/registry.lua`** - `fs` storage's file formats: a
+  dependency's folder (`folder`), each module's path and require name
+  (`module_path`, `name`, which follows the module id, so `dep/init.lua` is
+  `…dep`), the registry file (`render`), a table of loaders for a
+  dependency without an entry (`index`, at `<folder>/@index.lua`), and the
+  shim. A registry file keeps the module's source line numbers: line 1 holds
+  a one-line loader, cast inline to a generic `fun<T>` because emmylua loses
+  the module's type when the body is a local, and opens
+  `return __load(<key>, function(arg, ...) <source line 1>`; the file ends
+  with `end, ...)` and `---@diagnostic disable`. It is cached under
+  `nvim-bundle/2:<url>@<commit>:<path>`, and only the script receives
+  `arg`.
 - **`lua/nvim-bundle/git.lua`** - the git commands every dependency goes
   through: `latest_tag`, `branch_head`, `ref_kind`, and `checkout`, plus
   `init_repository`, which `init` runs.
@@ -157,9 +169,8 @@ explanation instead.
   a sha256) covers the package salt, the role (entry or library), and the
   linked text, which names the modules it calls by their own hashes. That
   text is canonical: a linked require is hashed as
-  `require '__nvim_bundle_registry__.<hash>'` in both storages, so a module
-  has one hash bundled or in a registry, and the id passed in the call is not
-  hashed. The
+  `require '__nvim_bundle_registry__.<hash>'`, so the id passed in the call
+  is not hashed. The
   module id is not part of it, so identical modules of one package share one
   function and one instance. The salt is the `salt` build option: the
   manifest's `name` for the cwd's project, the canonical repo URL for a
@@ -213,8 +224,8 @@ explanation instead.
   parentheses, or an `and`/`or` whose left side decides the result. A kept
   branch becomes `do ... end`, and a statement removed whole becomes `do end`,
   so scope, `return`, and neighboring lines behave as before.
-- Every module except the entry (every module, in a registry) begins with
-  `local arg = {}`. All modules share the bundle's source path, so without it
+- Every module except the entry (every module, in a registry bundle) begins
+  with `local arg = {}`. All modules share the bundle's source path, so without it
   a library's own `is_main` guard would pass whenever the bundle is executed.
   `debug.getinfo` still reports the bundle file for every module; see
   `docs/explanation.md` ("Why libraries see an empty `arg`").

@@ -151,7 +151,32 @@ end
 --- @field path string names the module in an error
 --- @field rel string its path below the source root
 --- @field src string
---- @field salt? string the package a registry file names
+
+--- The name of one module's code in a bundle: 32 hex digits of a sha256. It
+--- covers the package the module belongs to, so unrelated libraries that
+--- happen to hold the same text never share it, and the module's role,
+--- because an entry receives the script's `arg` while a library receives an
+--- empty one.
+--- @param salt string the module's package
+--- @param role 'entry'|'library'
+--- @param text string canonical text
+--- @return string
+local function hash(salt, role, text)
+  return vim.fn.sha256(table.concat({ salt, role, #text, text }, '\n')):sub(1, 32)
+end
+
+--- The hash of a require cycle, over every member's canonical text in which
+--- the calls between members read `__cycle_<i>`. Member i is then named
+--- `hash(salt, role, cycle .. ':' .. i)`.
+--- @param members { salt: string, role: 'entry'|'library', text: string }[] sorted by id
+--- @return string
+local function cycle_hash(members)
+  local parts = {}
+  for _, member in ipairs(members) do
+    parts[#parts + 1] = table.concat({ member.salt, member.role, #member.text, member.text }, '\n')
+  end
+  return vim.fn.sha256(table.concat(parts, '\n'))
+end
 
 --- @class nvim-bundle.build.Links
 --- @field hashes table<string, string> module id -> hash
@@ -162,30 +187,24 @@ end
 --- @field relink fun(id: string, link: fun(hash: string, args: string): string): string
 
 --- Link every module and name each one after a hash of its code, not its id,
---- so the same code gets the same name in every bundle and every registry.
+--- so the same code gets the same name in every bundle.
 --- For example, two identical files `pkg/x.lua` and `pkg/y.lua` get one hash,
 --- so `require 'pkg.x'` and `require 'pkg.y'` return one value.
 ---
 --- The hash covers the module's canonical text, in which each linked require
---- names the module it calls by that module's hash (see `registry`), so it
---- covers theirs as well: a `canvas` that calls a different `canvas.color`
+--- reads `require '__nvim_bundle_registry__.<hash>'`, naming the module it
+--- calls by that module's hash, so it covers theirs as well: a `canvas` that calls a different `canvas.color`
 --- gets a different hash. So each module is hashed after the modules it calls.
 --- A require cycle has no member to hash first, so its members, sorted by id,
 --- are linked to each other as `__cycle_<i>`, and the cycle is hashed as one
---- text; member i is then named after that hash and its position. An id in
---- `extern` already has a hash, e.g. a vendored dependency built on its own,
---- so a require of it links to that hash.
+--- text; member i is then named after that hash and its position.
 --- @param sources nvim-bundle.build.Source[]
 --- @param roles table<string, 'entry'|'library'> module id -> role; library when absent
 --- @param define table<string, string>
 --- @param salt string? every module's package; else the first segment of its id
---- @param extern table<string, string>? module id -> hash, for ids outside `sources`
 --- @return nvim-bundle.build.Links
-local function link_modules(sources, roles, define, salt, extern)
+local function link_modules(sources, roles, define, salt)
   local keys, order, by_id = {}, {}, {}
-  for id, hash in pairs(extern or {}) do
-    keys[id] = hash
-  end
   -- The first link only finds which modules each one calls, so every module
   -- can share one placeholder key until it has a hash.
   for _, source in ipairs(sources) do
@@ -209,15 +228,11 @@ local function link_modules(sources, roles, define, salt, extern)
   local function role(id) return roles[id] or 'library' end
   --- @param id string
   --- @return string
-  local function salt_of(id) return by_id[id].salt or salt or id:match '^[^.]*' or id end
+  local function salt_of(id) return salt or id:match '^[^.]*' or id end
 
   local links = {}
   for _, id in ipairs(order) do
     local _, linked = link(id)
-    -- An extern module is already hashed, so it is never part of a cycle.
-    for target in pairs(linked) do
-      if not by_id[target] then linked[target] = nil end
-    end
     links[id] = linked
   end
 
@@ -227,7 +242,7 @@ local function link_modules(sources, roles, define, salt, extern)
     local first = component[1] --[[@as string]]
     if #component == 1 and not links[first][first] then
       canonical[first] = link(first)
-      hashes[first] = registry.hash(salt_of(first), role(first), canonical[first])
+      hashes[first] = hash(salt_of(first), role(first), canonical[first])
     else
       for i, id in ipairs(component) do
         keys[id] = '__cycle_' .. i
@@ -236,10 +251,10 @@ local function link_modules(sources, roles, define, salt, extern)
       for _, id in ipairs(component) do
         members[#members + 1] = { salt = salt_of(id), role = role(id), text = (link(id)) }
       end
-      local cycle = registry.cycle_hash(members)
+      local cycle = cycle_hash(members)
       for i, id in ipairs(component) do
         cycles[id] = cycle .. ':' .. i
-        hashes[id] = registry.hash(salt_of(id), role(id), cycles[id])
+        hashes[id] = hash(salt_of(id), role(id), cycles[id])
       end
     end
     for _, id in ipairs(component) do
@@ -266,24 +281,16 @@ local function link_modules(sources, roles, define, salt, extern)
   }
 end
 
---- Read every source file. A registry file names its own package, which then
---- salts its hash, so a consumer that changes it, e.g. with `--define`, still
---- keeps it apart from other packages.
 --- @param files { rel: string, path: string }[]
 --- @param ids table<string, string> path -> module id
 --- @return nvim-bundle.build.Source[]
 local function read_sources(files, ids)
-  return vim.tbl_map(function(file)
-    local src = read_source(file.path)
-    local parsed = registry.parse(src)
-    return {
-      id = ids[file.path],
-      path = file.path,
-      rel = file.rel,
-      src = src,
-      salt = parsed and parsed.salt,
-    }
-  end, files)
+  return vim.tbl_map(
+    function(file)
+      return { id = ids[file.path], path = file.path, rel = file.rel, src = read_source(file.path) }
+    end,
+    files
+  )
 end
 
 --- The output records no path, so the same tree produces the same bytes from
@@ -497,56 +504,61 @@ end
 --- @field root string
 --- @field exclude string[]
 --- @field entry? string
---- @field salt string the package every module belongs to
---- @field extern table<string, string> module id -> hash, for vendored modules built apart
---- @field filename_prefix string what turns a path below `root` into one below the repository
+--- @field folder string where the registry keeps this package at this commit
+--- @field key string what each module's cache key starts with: `<url>@<commit>`
+--- @field extern table<string, string> module id -> registry name, for vendored modules built apart
 
 --- @class nvim-bundle.build.Linked
---- @field modules table<string, nvim-bundle.registry.Module> hash -> module, for `fs` storage
---- @field entry? string the entry's hash
---- @field ids table<string, string> module id -> hash, for every module under the root
+--- @field modules table<string, nvim-bundle.registry.Module> registry name -> module
+--- @field entry? string the entry's registry name
+--- @field names table<string, string> module id -> registry name, for every module under the root
 
---- Link the tree under `root` into content-addressed modules, as `fs` storage
---- writes them, instead of one bundle. Every module is a library, because the
---- shim, not the entry, is what runs as a script. `modules` holds what the
---- entry reaches, or every module without an entry. Identical modules have one
---- hash, so their filenames are merged.
+--- Link the tree under `root` into one registry module per source file, as
+--- `fs` storage writes them, instead of one bundle. Each require of another
+--- module names that module's registry name, e.g. `require 'dep.util'` becomes
+--- `require '__nvim_bundle_registry__.<folder>.dep.util'`. `modules` holds what
+--- the entry reaches, or every module without an entry.
 --- @param opts nvim-bundle.build.LinkOptions
 --- @return nvim-bundle.build.Linked
 function M.link(opts)
   local sources = discover(opts.root:gsub('/+$', ''), opts.exclude, opts.entry)
-  local linked = link_modules(sources, {}, {}, opts.salt, opts.extern)
+  local paths, names, keys = {}, {}, vim.deepcopy(opts.extern)
+  for _, source in ipairs(sources) do
+    paths[source.id] = registry.module_path(opts.folder, source.rel)
+    names[source.id] = registry.name(paths[source.id], source.id)
+    keys[source.id] = names[source.id]
+  end
+  --- @type nvim-bundle.transform.Build
+  local build = {
+    keys_by_id = keys,
+    define = {},
+    link = function(name) return registry.require_text(registry.PLACEHOLDER, name) end,
+  }
 
-  local by_id, ids = {}, {}
+  local by_id, texts, links = {}, {}, {}
   for _, source in ipairs(sources) do
     by_id[source.id] = source
-    ids[source.id] = linked.hashes[source.id]
+    texts[source.id], links[source.id] = transform.run(source.src, source.path, build)
   end
   local reached, pending = {}, opts.entry and { opts.entry } or vim.tbl_keys(by_id)
   while #pending > 0 do
     local id = table.remove(pending)
-    if not reached[id] then
+    if by_id[id] and not reached[id] then
       reached[id] = true
-      vim.list_extend(pending, vim.tbl_keys(linked.links[id]))
+      vim.list_extend(pending, vim.tbl_keys(links[id]))
     end
   end
 
   local modules = {}
-  for _, id in ipairs(vim.tbl_keys(reached)) do
-    local hash = linked.hashes[id]
-    local module = modules[hash]
-      or {
-        hash = hash,
-        salt = linked.salts[id],
-        cycle = linked.cycles[id],
-        filenames = {},
-        text = linked.canonical[id],
-      }
-    module.filenames[#module.filenames + 1] = opts.filename_prefix .. by_id[id].rel
-    table.sort(module.filenames)
-    modules[hash] = module
+  for id in pairs(reached) do
+    modules[names[id]] = {
+      path = paths[id],
+      name = names[id],
+      key = opts.key .. ':' .. by_id[id].rel,
+      text = texts[id],
+    }
   end
-  return { modules = modules, entry = opts.entry and ids[opts.entry], ids = ids }
+  return { modules = modules, entry = opts.entry and names[opts.entry], names = names }
 end
 
 return M

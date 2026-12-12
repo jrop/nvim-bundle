@@ -1,6 +1,7 @@
 --- Dependency vendoring: every dependency is a git repository built from
---- source into one bundle under `lua/<name>/vendor/`, and the manifest and
---- lock record what was asked for and what it resolved to.
+--- source into `lua/<name>/vendor/`, as registry files (`fs` storage, the
+--- default) or as one bundle, and the manifest and lock record what was asked
+--- for and what it resolved to.
 local build = require 'nvim-bundle.build'
 local dto = require 'nvim-bundle.dto'
 local files = require 'nvim-bundle.files'
@@ -31,7 +32,7 @@ local function die(msg) error('nvim-bundle: ' .. msg, 0) end
 --- @field ref? string a tag, branch, or commit; nil until the newest tag is chosen
 --- @field kind? nvim-bundle.dto.RefKind what `ref` names, once resolved
 --- @field dev? boolean listed under `dev_dependencies`
---- @field storage? nvim-bundle.dto.Storage nil for a bundle
+--- @field storage? 'fs' the project's storage; nil for a bundle
 
 --- A dependency whose ref and kind are known, which is what building and
 --- comparing need.
@@ -81,9 +82,14 @@ local function parse(entry)
     entry = entry.entry,
     root = entry.root,
     exclude = entry.exclude,
-    storage = entry.storage ~= 'bundle' and entry.storage or nil,
   }
 end
+
+--- A project stores every dependency one way, `fs` unless its manifest says
+--- `bundle`.
+--- @param manifest nvim-bundle.dto.Manifest
+--- @return 'fs'?
+local function storage(manifest) return manifest.storage ~= 'bundle' and 'fs' or nil end
 
 --- Both manifest sections as one table, because every command treats a dev
 --- dependency like any other; only a build of the project tells them apart.
@@ -97,6 +103,9 @@ local function dependencies(manifest)
   for alias, entry in pairs(manifest.dev_dependencies) do
     deps[alias] = parse(entry)
     deps[alias].dev = true
+  end
+  for _, dep in pairs(deps) do
+    dep.storage = storage(manifest)
   end
   return deps
 end
@@ -119,16 +128,13 @@ local function settings(dep) return { entry = dep.entry, root = dep.root, exclud
 --- @param dep nvim-bundle.deps.Dependency
 --- @return nvim-bundle.dto.ManifestDependency
 local function manifest_entry(dep)
-  if not next(settings(dep)) and not dep.storage then
-    return dep.repo .. (dep.ref and '@' .. dep.ref or '')
-  end
+  if not next(settings(dep)) then return dep.repo .. (dep.ref and '@' .. dep.ref or '') end
   return {
     repo = dep.repo,
     ref = dep.ref,
     entry = dep.entry,
     root = dep.root,
     exclude = dep.exclude,
-    storage = dep.storage,
   }
 end
 
@@ -217,6 +223,7 @@ end
 --- @field name? string inferred on first use, so commands that fail early never need it
 --- @field manifest nvim-bundle.dto.Manifest
 --- @field lock nvim-bundle.dto.Lock
+--- @field written table<string, true> the `fs` files the lock recorded when the command started
 
 --- A missing lock is valid, as a missing manifest is.
 --- @param dir string?
@@ -227,11 +234,28 @@ local function read_lock(dir)
   return dto.check(dto.Lock, lock, path) --[[@as nvim-bundle.dto.Lock]]
 end
 
+--- The files that the `fs` dependencies `aliases` hold, as their lock entries
+--- record them, relative to the project directory.
+--- @param lock nvim-bundle.dto.Lock
+--- @param aliases string[]
+--- @return table<string, true>
+local function locked_files(lock, aliases)
+  local found = {}
+  for _, alias in ipairs(aliases) do
+    local entry = lock.dependencies[alias]
+    for path in pairs(entry and entry.files or {}) do
+      found[path] = true
+    end
+  end
+  return found
+end
+
 --- A project with neither file is valid: `install` creates both.
 --- @return nvim-bundle.deps.Project
 local function load_project()
-  local manifest = read_manifest()
-  return { name = manifest.name, manifest = manifest, lock = read_lock() }
+  local manifest, lock = read_manifest(), read_lock()
+  local written = locked_files(lock, vim.tbl_keys(lock.dependencies))
+  return { name = manifest.name, manifest = manifest, lock = lock, written = written }
 end
 
 --- @param project nvim-bundle.deps.Project
@@ -260,38 +284,14 @@ end
 --- @return string
 local function vendored_path(name, alias) return ('lua/%s/vendor/%s.lua'):format(name, alias) end
 
---- The registry of project `name`: the directory that `fs` storage writes,
---- and the module path its requires start with.
+--- The registry of project `name`: the directory that `fs` storage writes
+--- into, and the module path its requires start with. It is `vendor/` itself,
+--- because every registry file lives in a folder named after its repository,
+--- and a shim is a file named after its alias, so neither can take the
+--- other's place.
 --- @param name string
 --- @return string dir, string prefix
-local function registry_of(name)
-  return ('lua/%s/vendor/__registry'):format(name), name .. '.vendor.__registry'
-end
-
---- The registry files that the shims of `aliases` reach, by hash, each parsed,
---- or false when it is missing or is not a registry file.
---- @param dir string? the project directory
---- @param name string
---- @param aliases string[]
---- @return table<string, nvim-bundle.registry.File|false>
-local function reachable(dir, name, aliases)
-  local registry_dir, prefix = registry_of(name)
-  local found, pending = {}, {}
-  for _, alias in ipairs(aliases) do
-    local shim = files.read(in_project(dir, vendored_path(name, alias)))
-    if shim then vim.list_extend(pending, registry.refs(shim, prefix)) end
-  end
-  while #pending > 0 do
-    local hash = table.remove(pending)
-    if found[hash] == nil then
-      local content = files.read(in_project(dir, ('%s/%s.lua'):format(registry_dir, hash)))
-      local parsed = content and registry.parse(content)
-      found[hash] = parsed or false
-      if parsed then vim.list_extend(pending, registry.refs(parsed.body, prefix)) end
-    end
-  end
-  return found
-end
+local function registry_of(name) return ('lua/%s/vendor'):format(name), name .. '.vendor' end
 
 --- The excludes that leave `paths`, relative to `dir`, out of a build from
 --- `root`. An exclude is matched against the path below the root, and a file
@@ -326,24 +326,17 @@ function M.dev_excludes(root, dir)
 
   local name = module_name(manifest, dir)
   local paths = vim.tbl_map(function(alias) return vendored_path(name, alias) end, aliases)
-  local dev, runtime = {}, {}
-  for _, alias in ipairs(sorted_keys(dependencies(manifest))) do
-    local dep = dependencies(manifest)[alias]
-    if dep.storage == 'fs' then table.insert(dep.dev and dev or runtime, alias) end
-  end
-  if #dev > 0 then
-    local registry_dir = registry_of(name)
-    local kept = reachable(dir, name, runtime)
-    for _, hash in ipairs(sorted_keys(reachable(dir, name, dev))) do
-      if kept[hash] == nil then paths[#paths + 1] = ('%s/%s.lua'):format(registry_dir, hash) end
-    end
+  local lock = read_lock(dir)
+  local kept = locked_files(lock, sorted_keys(manifest.dependencies))
+  for _, path in ipairs(sorted_keys(locked_files(lock, aliases))) do
+    if not kept[path] then paths[#paths + 1] = path end
   end
   return excludes_below(root, dir, paths)
 end
 
 --- Every file a project in `dir` vendors, as excludes for a build from
---- `root`: each dependency's vendored file and its whole registry. `fs`
---- storage builds those dependencies on their own instead.
+--- `root`: each dependency's vendored file and every `fs` file its lock
+--- records. `fs` storage builds those dependencies on their own instead.
 --- @param root string
 --- @param dir string
 --- @param manifest nvim-bundle.dto.Manifest
@@ -353,10 +346,7 @@ local function vendored_excludes(root, dir, manifest)
   if #aliases == 0 then return {} end
   local name = module_name(manifest, dir)
   local paths = vim.tbl_map(function(alias) return vendored_path(name, alias) end, aliases)
-  local registry_dir = registry_of(name)
-  for _, file in ipairs(vim.fn.glob(in_project(dir, registry_dir) .. '/*.lua', false, true)) do
-    paths[#paths + 1] = registry_dir .. '/' .. vim.fs.basename(file)
-  end
+  vim.list_extend(paths, sorted_keys(locked_files(read_lock(dir), aliases)))
   return excludes_below(root, dir, paths)
 end
 
@@ -424,44 +414,11 @@ local function build_from_source(dep, kind, ref, alias)
 end
 
 --- @class nvim-bundle.deps.FsBuild
---- @field modules table<string, nvim-bundle.registry.Module> hash -> module
---- @field entry? string the entry's hash
---- @field ids table<string, string> module id -> hash, for a shim without an entry
---- @field salt string the dependency's package
+--- @field modules table<string, nvim-bundle.registry.Module> registry name -> module
+--- @field main string the registry name the shim returns: the entry, else a table of loaders
 --- @field commit string
 --- @field alias string
 --- @field tree table<string, nvim-bundle.dto.LockedDependency> what it brings, by alias path
-
---- Add `module` to `modules`, merging the filenames of a module already there,
---- because identical files of one package share one module.
---- @param modules table<string, nvim-bundle.registry.Module>
---- @param module nvim-bundle.registry.Module
-local function merge_module(modules, module)
-  local known = modules[module.hash]
-  if not known then
-    modules[module.hash] = vim.deepcopy(module)
-    return
-  end
-  local names = {}
-  for _, filename in ipairs(vim.list_extend(vim.deepcopy(known.filenames), module.filenames)) do
-    names[filename] = true
-  end
-  known.filenames = sorted_keys(names)
-end
-
---- The hash that a dependent's `require '<name>.vendor.<alias>'` links to: the
---- entry, or, for a dependency without one, a module holding its table of
---- loaders, which this adds to `modules`.
---- @param built nvim-bundle.deps.FsBuild
---- @param modules table<string, nvim-bundle.registry.Module>
---- @return string
-local function stand_in(built, modules)
-  if built.entry then return built.entry end
-  local text = registry.shim(registry.PLACEHOLDER, nil, built.ids)
-  local hash = registry.hash(built.salt, 'library', text)
-  merge_module(modules, { hash = hash, salt = built.salt, filenames = {}, text = text })
-  return hash
-end
 
 --- Check out `ref` and link it into the modules that `fs` storage writes. A
 --- dependency's own `nvim-bundle.json` is authoritative for what it vendors:
@@ -499,31 +456,36 @@ local function build_fs(dep, kind, ref, alias)
         end
         local node = { source = sub.url, ref = sub_ref, commit = sub_built.commit, storage = 'fs' }
         add_subtree(tree, name, node, sub_built.tree)
-        for _, module in pairs(sub_built.modules) do
-          merge_module(modules, module)
-        end
-        local project = module_name(manifest, checkout)
-        extern[('%s.vendor.%s'):format(project, name)] = stand_in(sub_built, modules)
+        modules = vim.tbl_extend('force', modules, sub_built.modules)
+        extern[('%s.vendor.%s'):format(module_name(manifest, checkout), name)] = sub_built.main
       end
     end
 
-    local salt = canonical_url(dep.url)
+    local url = canonical_url(dep.url)
+    local folder = registry.folder(url, commit)
     local linked = build.link {
       root = root,
       exclude = exclude,
       entry = dep.entry,
-      salt = salt,
+      folder = folder,
+      key = url .. '@' .. commit,
       extern = extern,
-      filename_prefix = (dep.root or build.DEFAULT_ROOT) .. '/',
     }
-    for _, module in pairs(linked.modules) do
-      merge_module(modules, module)
+    modules = vim.tbl_extend('force', modules, linked.modules)
+    local main = linked.entry
+    if not main then
+      local path = registry.index_path(folder)
+      main = registry.name(path, '@index')
+      modules[main] = {
+        path = path,
+        name = main,
+        key = url .. '@' .. commit,
+        text = registry.index(linked.names),
+      }
     end
     return {
       modules = modules,
-      entry = linked.entry,
-      ids = linked.ids,
-      salt = salt,
+      main = main,
       commit = commit,
       tree = tree,
       alias = alias
@@ -536,92 +498,70 @@ local function build_fs(dep, kind, ref, alias)
   return built
 end
 
---- What `fs` storage writes for `built` in project `name`: the shim, the
---- modules the shim reaches, and the hash the lock records for the shim.
+--- What `fs` storage writes for `built` in project `name`: each file's
+--- content, by its path relative to the project, i.e. the shim and every
+--- registry file the shim reaches.
 --- @param name string
 --- @param built nvim-bundle.deps.FsBuild
---- @return string shim, nvim-bundle.registry.Module[] modules, string root_hash
+--- @return table<string, string>
 local function fs_layout(name, built)
-  local _, prefix = registry_of(name)
-  local shim = registry.shim(prefix, built.entry, not built.entry and built.ids or nil)
-  local reached, seen = {}, {}
-  local pending = registry.refs(shim, prefix)
+  local registry_dir, prefix = registry_of(name)
+  local contents =
+    { [vendored_path(name, built.alias)] = registry.shim(prefix, built.modules[built.main]) }
+  local pending = { built.main }
   while #pending > 0 do
-    local hash = table.remove(pending)
-    if not seen[hash] then
-      seen[hash] = true
-      local module = built.modules[hash]
-      reached[#reached + 1] = module
+    local module = built.modules[table.remove(pending)]
+    local file = registry_dir .. '/' .. module.path
+    if not contents[file] then
+      contents[file] = registry.render(module, prefix)
       vim.list_extend(pending, registry.refs(module.text, registry.PLACEHOLDER))
     end
   end
-  return shim, reached, registry.root(built.salt, shim, prefix)
+  return contents
 end
 
---- Write the shim and every registry file it reaches. A registry file another
---- dependency already wrote keeps the filenames it records, so the file lists
---- every source that produced it.
---- @param name string
---- @param path string the shim
---- @param shim string
---- @param modules nvim-bundle.registry.Module[]
-local function write_fs(name, path, shim, modules)
-  local registry_dir, prefix = registry_of(name)
-  for _, module in ipairs(modules) do
-    local file = ('%s/%s.lua'):format(registry_dir, module.hash)
-    local existing = files.read(file)
-    local parsed = existing and registry.parse(existing)
-    local merged = { [module.hash] = module }
-    if parsed then
-      local written = vim.deepcopy(module)
-      written.filenames = parsed.filenames
-      merge_module(merged, written)
-    end
-    files.write(file, registry.render(merged[module.hash], prefix))
+--- The sha256 of each file in `contents`, which the lock records.
+--- @param contents table<string, string>
+--- @return table<string, string>
+local function hashes(contents)
+  return vim.tbl_map(function(content) return vim.fn.sha256(content) end, contents)
+end
+
+--- @param contents table<string, string>
+local function write_all(contents)
+  for path, content in pairs(contents) do
+    files.write(path, content)
   end
-  files.write(path, shim)
 end
 
---- Whether the files of `fs` dependency `alias` match its lock entry: its shim
---- hashes to the locked root, and every registry file it reaches has the name
---- its content hashes to.
---- @param name string
---- @param alias string
---- @param entry nvim-bundle.dto.LockEntry
+--- Whether every file an `fs` lock entry records still has its locked hash.
+--- @param locked table<string, string> path -> sha256
 --- @return boolean
-local function fs_intact(name, alias, entry)
-  local _, prefix = registry_of(name)
-  local shim = files.read(vendored_path(name, alias))
-  if not shim or registry.root(canonical_url(entry.source), shim, prefix) ~= entry.root_hash then
-    return false
+local function fs_intact(locked)
+  for path, sha256 in pairs(locked) do
+    local content = files.read(path)
+    if not content or vim.fn.sha256(content) ~= sha256 then return false end
   end
-  local parsed = {}
-  for hash, file in pairs(reachable(nil, name, { alias })) do
-    if not file then return false end
-    parsed[hash] = file
-  end
-  return registry.verify(parsed, prefix)
+  return true
 end
 
---- Delete every registry file that no `fs` dependency in the lock reaches, and
---- the registry directory once it is empty. Only files named like a hash are
---- considered, so nothing else that lives there is touched.
+--- Delete every `fs` file that the lock recorded when the command started
+--- and no longer records, then each folder that this leaves empty. Only files
+--- that install wrote are considered, so a hand-written module in `vendor/`
+--- is never deleted.
 --- @param project nvim-bundle.deps.Project
 local function collect_garbage(project)
-  local name = project_name(project)
-  local registry_dir = registry_of(name)
-  local present = vim.fn.glob(registry_dir .. '/*.lua', false, true)
-  if #present == 0 then return end
-  local aliases = vim.tbl_filter(
-    function(alias) return project.lock.dependencies[alias].storage == 'fs' end,
-    sorted_keys(project.lock.dependencies)
-  )
-  local kept = reachable(nil, name, aliases)
-  for _, file in ipairs(present) do
-    local hash = vim.fs.basename(file):match '^(%x+)%.lua$'
-    if hash and kept[hash] == nil then os.remove(file) end
+  local kept = locked_files(project.lock, vim.tbl_keys(project.lock.dependencies))
+  local vendor_dir = registry_of(project_name(project))
+  for _, path in ipairs(sorted_keys(project.written)) do
+    if not kept[path] then
+      os.remove(path)
+      local folder = vim.fs.dirname(path)
+      while folder ~= vendor_dir and vim.uv.fs_rmdir(folder) do
+        folder = vim.fs.dirname(folder)
+      end
+    end
   end
-  if #vim.fn.glob(registry_dir .. '/*', false, true) == 0 then vim.fn.delete(registry_dir, 'd') end
 end
 
 --- Resolve and build `dep`, and record the result in both files. A file the
@@ -637,13 +577,12 @@ local function add(project, dep, alias, force)
   local name = project_name(project)
   --- @type fun(path: string)
   local write
-  local commit, sha256, root_hash, tree
+  local commit, sha256, fs_files, tree
   if dep.storage == 'fs' then
     local built = build_fs(dep, resolved.kind, resolved.ref, alias)
-    local shim, modules
-    shim, modules, root_hash = fs_layout(name, built)
-    alias, commit, tree = built.alias, built.commit, built.tree
-    write = function(path) write_fs(name, path, shim, modules) end
+    local contents = fs_layout(name, built)
+    alias, commit, tree, fs_files = built.alias, built.commit, built.tree, hashes(contents)
+    write = function() write_all(contents) end
   else
     local content
     content, alias, commit, tree = build_from_source(dep, resolved.kind, resolved.ref, alias)
@@ -666,7 +605,7 @@ local function add(project, dep, alias, force)
     built_with = version,
     storage = dep.storage,
     sha256 = sha256,
-    root_hash = root_hash,
+    files = fs_files,
     dependencies = next(tree) and tree or nil,
     entry = dep.entry,
     root = dep.root,
@@ -688,12 +627,12 @@ local function restore(dep, alias, entry, path, name)
   if entry.built_with ~= version then
     why = (' (locked with nvim-bundle %s, rebuilt with %s)'):format(entry.built_with, version)
   end
-  if entry.storage == 'fs' then
-    local shim, modules, root_hash = fs_layout(name, build_fs(dep, 'rev', entry.commit, alias))
-    if root_hash ~= entry.root_hash then
-      die(('%s at %s no longer matches its locked root_hash%s'):format(dep.repo, entry.commit, why))
+  if entry.files then
+    local contents = fs_layout(name, build_fs(dep, 'rev', entry.commit, alias))
+    if not vim.deep_equal(hashes(contents), entry.files) then
+      die(('%s at %s no longer matches its locked files%s'):format(dep.repo, entry.commit, why))
     end
-    write_fs(name, path, shim, modules)
+    write_all(contents)
     return
   end
   local content = build_from_source(dep, 'rev', entry.commit, alias)
@@ -707,7 +646,6 @@ end
 --- @field as? string overrides the package name as the file name
 --- @field force? boolean overwrite a file that install did not create
 --- @field dev? boolean record it under `dev_dependencies`
---- @field storage? nvim-bundle.dto.Storage nil for a bundle
 
 --- @param spec string `repo[@ref]`
 --- @param opts nvim-bundle.deps.InstallOptions
@@ -716,7 +654,7 @@ function M.install(spec, opts)
   local project = load_project()
   local dep = parse(spec)
   dep.entry, dep.root, dep.exclude, dep.dev = opts.entry, opts.root, opts.exclude, opts.dev
-  dep.storage = opts.storage ~= 'bundle' and opts.storage or nil
+  dep.storage = storage(project.manifest)
   local alias, path = add(project, dep, opts.as, opts.force)
   collect_garbage(project)
   save_project(project)
@@ -861,7 +799,7 @@ end
 --- @param entry nvim-bundle.dto.LockEntry
 --- @return boolean
 local function intact(name, alias, entry)
-  if entry.storage == 'fs' then return fs_intact(name, alias, entry) end
+  if entry.files then return fs_intact(entry.files) end
   local current = files.read(vendored_path(name, alias))
   return current ~= nil and vim.fn.sha256(current) == entry.sha256
 end

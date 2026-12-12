@@ -205,15 +205,12 @@ Options:
   --frozen           With no <spec>, fail instead of changing any file
   --dev              Record it under dev_dependencies: it is vendored the
                      same way, but no build of this project includes it
-  --fs               Store it as one file per module under
-                     lua/<name>/vendor/__registry/, shared with every other
-                     dependency that has the same module, instead of as one
-                     bundle
   -h, --help         Show this help
 ```
 
 `install <spec> [<entry>]` clones one [dependency](#dependencies), builds it
-from source, writes the bundle to `lua/<name>/vendor/<alias>.lua`, and records
+from source, writes it to `lua/<name>/vendor/<alias>.lua` as the project's
+[storage](#storage) says, and records
 it in both [`nvim-bundle.json`](#manifest-nvim-bundlejson) and
 [`nvim-bundle.lock.json`](#lock-file-nvim-bundlelockjson). A missing manifest is
 created. A spec without a ref resolves to the newest stable tag, and the
@@ -222,17 +219,14 @@ manifest records that tag.
 `<entry>`, `--root`, and `--exclude` mean exactly what they mean for
 [`build`](#build), because the checkout is built the same way; see
 [How a dependency is built](#how-a-dependency-is-built). An example is
-`install jrop/args.nvim@v0.1.0 args`: the bundle returns `args`, so
+`install jrop/args.nvim@v0.1.0 args`: the vendored file returns `args`, so
 `require 'myplugin.vendor.args'` behaves like `require 'args'`. Without
-`<entry>`, the bundle is a registry.
+`<entry>`, it returns a table of loaders keyed by module id, as a registry
+bundle does.
 
 `--dev` records the dependency under `dev_dependencies` instead; see
 [Dev dependencies](#dev-dependencies). Installing an alias again moves it to
 the section the new command names, i.e., to `dependencies` without `--dev`.
-
-`--fs` records `"storage": "fs"` and vendors the dependency as
-[`fs` storage](#fs-storage) instead of one bundle. Installing an alias again
-without `--fs` turns it back into a bundle.
 
 `install` refuses to overwrite a file in `vendor/` that the lock does not list,
 so a hand-written module is never replaced by accident. `--force` replaces it
@@ -334,7 +328,6 @@ one whenever `<entry>`, `--root`, or `--exclude` was given:
 | `entry`    | The module the bundle returns, as `build <entry>`. Without it, a registry.     |
 | `root`     | The source root in the repository, as `build --root`. The default is `lua`.    |
 | `exclude`  | Globs to skip, as `build --exclude`.                                          |
-| `storage`  | `bundle` (the default) or `fs`; see [`fs` storage](#fs-storage).              |
 
 "Newest stable tag" means the highest tag that parses as a version and has no
 pre-release part, so `v0.10.0` is newer than `v0.2.0`, and `v0.11.0-rc1` is
@@ -351,50 +344,83 @@ dev dependencies out of the bundle; every build setting comes from the
 consumer's entry. A repository without the file is built as it is, so any Lua
 repository can be vendored, whether or not it uses nvim-bundle.
 
-The vendored file is that bundle with `---@diagnostic disable` as its first
-line, and the lock's `sha256` covers both. See
+A bundle's vendored file is that bundle with `---@diagnostic disable` as its
+first line, and the lock's `sha256` covers both. Every `fs` file silences its
+diagnostics too. See
 [Why vendored files silence their diagnostics](explanation.md#why-vendored-files-silence-their-diagnostics).
 
 The default alias is the first segment of `entry`, else the one package under
 the root. An example is `entry = "plenary.async"`, which vendors as
 `vendor/plenary.lua`; `--as` picks another name.
 
-### `fs` storage
+### Storage
 
-A dependency is stored, under normal circumstances, as one self-contained
-bundle. With `"storage": "fs"`, it is instead stored as one file per module,
-named after the module's hash, so two dependencies that hold the same module
-share one file on disk as well as one instance in memory. An example is two
-plugins that both vendor `canvas.nvim` at one commit: the project's registry
-holds canvas's modules once.
+A project stores every dependency one way, which the manifest's top-level
+`storage` names: `fs`, under normal circumstances, or `bundle`.
+
+- **`bundle`** writes each dependency as one self-contained file,
+  `lua/<name>/vendor/<alias>.lua`.
+- **`fs`** writes one registry file per module, so two dependencies that
+  vendor the same library at one commit share its files on disk and one
+  instance in memory. An example is two plugins that both vendor
+  `canvas.nvim` at one commit: the project's registry holds canvas's modules
+  once.
+
+Changing `storage` and running `install` with no spec rebuilds every
+dependency in the new form.
+
+#### `fs` storage
 
 The layout has two parts:
 
-1. **`lua/<name>/vendor/__registry/<hash>.lua`** holds one module. Its first
-   lines name the package that salted its hash (`-- src=`), its position in a
-   require cycle when it is in one (`-- cycle=`), and each source file that
-   produced it (`-- filename=`). Its requires of other bundled modules read
-   `require '<name>.vendor.__registry.<hash>'`.
+1. **`lua/<name>/vendor/<folder>/<path>`** holds one module, at
+   its path below the dependency's source root. `<folder>` names where the
+   source came from: the repository URL without its scheme, one folder per
+   segment, with `@` and the commit's first 12 hex digits after the last
+   one. A URL without a host, such as `file:///src/dep`, starts with its
+   scheme instead (`file/src/dep@…`). In every folder and file name, `.`
+   becomes `+`, because `require` reads `.` as `/`, and any other character
+   outside `[A-Za-z0-9_-]` is percent-encoded. An example is
+   `https://github.com/jrop/img.nvim` at `701d339208b7…`, whose `lua/img.lua`
+   is `vendor/github+com/jrop/img+nvim@701d339208b7/img.lua`.
 2. **`lua/<name>/vendor/<alias>.lua`** is a shim. With an entry, it returns
-   the entry's registry module. Without one, it returns a table of loaders,
-   as a registry bundle does. A shim executed as the script, e.g. with
-   `nvim -l lua/<name>/vendor/<alias>.lua`, runs the entry's registry file
-   as the script, and that file prepends `.` to `runtimepath`, so a run from
-   the project's root can find the rest of the registry.
+   the entry's registry module. Without one, it returns
+   `<folder>/@index.lua`, a table of loaders, as a registry bundle does. A
+   shim executed as the script, e.g. with
+   `nvim -l lua/<name>/vendor/<alias>.lua`, runs the entry's registry file as
+   the script, and that file prepends `.` to `runtimepath`, so a run from the
+   project's root can find the rest of the registry.
 
-A module's hash is the same in both storages, so a bundle and a registry that
-hold one module share its instance.
+A registry module's requires of other modules name their registry files,
+e.g. `require '<name>.vendor.github+com.jrop.img+nvim@701d339208b7.img.util'`.
+The name follows the module id, so `dep/init.lua` is required as `….dep`,
+unless a `dep.lua` shadows it.
+
+A registry file keeps the module's code on the source file's own lines, so an
+error names the line of `lua/img.lua` that raised it. Its loader sits on the
+first line, before the module's first line. It caches the module in
+`package.loaded` under `nvim-bundle/2:<url>@<commit>:<path>`, so two
+registries that hold the same module share its instance. Only the script
+receives `arg`; every other module receives an empty table.
 
 The dependency's own `nvim-bundle.json` decides what it vendors. Each of its
 runtime dependencies is built from source at the commit its lock records,
 also as `fs`, and its own vendored copies are left out of its build. An
-example is a dependency that vendors `inner` as a bundle: `install --fs`
-builds `inner` from source, so the registry holds `inner`'s modules, and the
+example is a dependency that vendors `inner` as a bundle: `install` builds
+`inner` from source, so the registry holds `inner`'s modules, and the
 dependency's `require '<its name>.vendor.inner'` links to them.
 
-`install` checks each `fs` dependency in two steps. Its shim must hash to the
-lock's `root_hash`, and every registry file the shim reaches must hash to its
-own name. A file that fails either check is restored.
+The lock records the sha256 of every file that each `fs` dependency writes,
+its shim included. `install` with no spec checks those hashes, and restores a
+dependency whose files were edited or deleted. Every command that changes
+`vendor/` deletes the `fs` files that the lock recorded when the command
+started and no longer records, and the folders that this leaves empty. A file
+that `install` did not write, such as a hand-written module in `vendor/`, is
+never deleted.
+
+A shim is a file named after its alias, and every registry file lives in a
+folder named after its repository, so the two share `vendor/` without
+colliding.
 
 ### Dev dependencies
 
@@ -430,19 +456,21 @@ not use it.
   "dev_dependencies": {
     "test": "https://example.com/test.nvim@v1.0.0"
   },
-  "name": "myplugin"
+  "name": "myplugin",
+  "storage": "fs"
 }
 ```
 
 | Field              | Meaning                                                                    |
 | ------------------ | -------------------------------------------------------------------------- |
 | `name`             | The module root, i.e., `lua/<name>/`. Inferred from `lua/` when missing.   |
+| `storage`          | `fs` (the default) or `bundle`, for every dependency; see [Storage](#storage). |
 | `dependencies`     | Alias → [dependency](#dependencies). The alias names `vendor/<alias>.lua`. |
 | `dev_dependencies` | The same, for [dev dependencies](#dev-dependencies). Omitted when empty.   |
 
 An alias may appear in only one of the two sections, because both name the
 same `vendor/<alias>.lua`. An object entry accepts only `repo`, `ref`, `entry`,
-`root`, `exclude`, and `storage`.
+`root`, and `exclude`.
 Other top-level keys are kept as they are. A JSON `null` counts as a missing
 field.
 
@@ -463,12 +491,12 @@ Each entry records what its dependency resolved to:
 | `built_with`              | The nvim-bundle version that built the bundle.                 |
 | `storage`                 | `fs` for [`fs` storage](#fs-storage); absent for a bundle.     |
 | `sha256`                  | A bundle's: the hash of the vendored file's exact bytes.       |
-| `root_hash`               | `fs` storage's: the hash of the shim, which names every module it reaches. |
+| `files`                   | `fs` storage's: each file it wrote, relative to the project, → its sha256. |
 | `dependencies`            | What the dependency vendors itself, for [`ls`](#ls): alias path (`inner`, `inner/leaf`) → `source`, `ref`, `commit`, and `storage`. Absent when it vendors nothing. |
 
 `lock_version` is `1`, and a lock with any other version is rejected. An entry
 accepts only the fields above, and records exactly one of `sha256` and
-`root_hash`. Commit both files alongside `vendor/`.
+`files`. Commit both files alongside `vendor/`.
 
 ## Module ids
 

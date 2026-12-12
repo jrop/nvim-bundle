@@ -235,8 +235,10 @@ it to return:
 nvim-bundle install jrop/args.nvim@v0.1.0 args
 ```
 
-nvim-bundle clones the tag, builds it as `nvim-bundle build args`, and writes
-the bundle to `lua/<name>/vendor/args.lua`, so your code loads it with:
+nvim-bundle clones the tag, writes one file per module of it under
+a folder of `lua/<name>/vendor/` named after its repository, and writes
+`lua/<name>/vendor/args.lua`,
+which returns the `args` module, so your code loads it with:
 
 ```lua
 local args = require 'myplugin.vendor.args'
@@ -250,6 +252,23 @@ URL, such as `https://codeberg.org/owner/dep.nvim@v1.0.0`. Pass `--as <alias>`
 to choose a different file name, and `--force` to replace a file already in
 `vendor/` that nvim-bundle did not write. Commit `vendor/`, `nvim-bundle.json`,
 and `nvim-bundle.lock.json` together.
+
+## Vendor every dependency as one file
+
+Set `storage` to `bundle` in `nvim-bundle.json`, then run `install` with no
+spec, which rebuilds every dependency as one self-contained file in
+`lua/<name>/vendor/`:
+
+```json
+{ "name": "myplugin", "storage": "bundle", "dependencies": {} }
+```
+
+```sh
+nvim-bundle install
+```
+
+Set it back to `fs`, or remove it, to return to one file per module; see
+[Storage](reference.md#storage).
 
 ## Vendor a test runner as a dev dependency
 

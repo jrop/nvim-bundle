@@ -98,4 +98,21 @@ describe('types', function()
     assert.contains(output, 'consumer.lua')
     assert.contains(output, 'assign-type-mismatch')
   end)
+
+  it_checks('preserves the type of an fs dependency through its shim', function()
+    local dep = h.remote()
+    dep.commit({
+      ['lua/dep.lua'] = '---@class dep\nlocal M = {}\nfunction M.buffer() end\nreturn M\n',
+    }, 'v1.0.0')
+    local project = fixture {
+      ['.emmyrc.json'] = '{ "runtime": { "version": "LuaJIT" }, "workspace": { "library": ["$VIMRUNTIME"] } }\n',
+      ['lua/myplug/init.lua'] = "local dep = require 'myplug.vendor.dep'\ndep.new()\n",
+    }
+    h.install(project, { dep.url .. '@v1.0.0', 'dep' })
+
+    local proc = vim.system({ 'emmylua_check', '.' }, { cwd = project, text = true }):wait()
+    local output = (proc.stdout or '') .. '\n' .. (proc.stderr or '')
+
+    assert.contains(output, 'undefined-field')
+  end)
 end)

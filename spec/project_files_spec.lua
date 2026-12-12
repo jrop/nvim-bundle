@@ -70,6 +70,36 @@ describe('project files', function()
     end
   )
 
+  it(
+    'rejects storage on one dependency, because storage is the whole project’s',
+    function()
+      rejects(
+        { ['nvim-bundle.json'] = manifest { repo = 'me/dep', storage = 'fs' } },
+        '`.dependencies["dep"].storage`: Unexpected key'
+      )
+    end
+  )
+
+  it(
+    'rejects a storage that is neither bundle nor fs',
+    function()
+      rejects(
+        { ['nvim-bundle.json'] = vim.json.encode { storage = 'zip', dependencies = {} } },
+        '`.storage`'
+      )
+    end
+  )
+
+  it(
+    'rejects an fs lock entry that records no files',
+    function()
+      rejects({
+        ['nvim-bundle.json'] = manifest 'me/dep@v1.0.0',
+        ['nvim-bundle.lock.json'] = lock { entry = { storage = 'fs' } },
+      }, 'A bundle records sha256, and fs storage records files')
+    end
+  )
+
   it('reports only the object form for a bad object entry', function()
     local proc = cli {
       '-C',

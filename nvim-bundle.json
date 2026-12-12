@@ -18,5 +18,6 @@
       "repo": "jrop/test.nvim"
     }
   },
-  "name": "nvim-bundle"
+  "name": "nvim-bundle",
+  "storage": "fs"
 }

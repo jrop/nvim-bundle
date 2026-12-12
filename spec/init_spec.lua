@@ -22,17 +22,32 @@ local function github_at(dir)
   }
 end
 
+--- test.nvim's sources, and those of what it vendors, read back from this
+--- checkout's registry files: each file's module code, which follows the
+--- loader on its first line, with its requires named as the packages name
+--- themselves, e.g. `require 'test.dto'` and `require 'args'`.
+--- @return table<string, string> path in the repository -> contents
+local function test_nvim_sources()
+  local sources = {}
+  for path in pairs(read_json('nvim-bundle.lock.json').dependencies.test.files) do
+    local rel = path:match '^lua/nvim%-bundle/vendor/.-@%x+/(.+)$'
+    if rel then
+      local code = slurp(path):match '^[^\n]-function%(arg, %.%.%.%) (.*)end, %.%.%.%)\n[^\n]*\n$'
+      local unprefixed = assert(code, path):gsub("'nvim%-bundle%.vendor%.[^']-@%x+%.", "'")
+      sources['lua/' .. rel] = unprefixed
+    end
+  end
+  return sources
+end
+
 --- A stand-in for github.com, holding `jrop/test.nvim` at the tag `init`
---- pins, so `init` installs offline. The stand-in serves this checkout's own
---- vendored runner, so the scaffolded spec runs under a real test.nvim.
+--- pins, so `init` installs offline. The stand-in serves the test.nvim this
+--- checkout vendors, so the scaffolded spec runs under a real test.nvim.
 --- @return table<string, string> env that points `https://github.com/` at it
 local function hub()
   local dir = fixture {}
   local test_nvim = h.remote(dir .. '/jrop/test.nvim')
-  test_nvim.commit(
-    { ['lua/test.lua'] = slurp 'lua/nvim-bundle/vendor/test.lua' },
-    scaffold.TEST_REF
-  )
+  test_nvim.commit(test_nvim_sources(), scaffold.TEST_REF)
   return github_at(dir)
 end
 

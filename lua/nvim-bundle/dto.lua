@@ -30,9 +30,10 @@ M.BuildSettings = guard.object(with_build_settings {})
 
 M.RefKind = guard.literal('tag', 'branch', 'rev')
 
---- How a dependency is vendored: `bundle`, one self-contained file, or `fs`,
---- one registry file per module under `vendor/__registry/`. A dependency that
---- names neither is a bundle.
+--- How a project vendors every dependency: `fs`, one file per module in a
+--- folder of `vendor/` named after its repository, or `bundle`, one
+--- self-contained file per dependency. A manifest that names neither stores
+--- `fs`. In the lock, an entry without it is a bundle.
 M.Storage = guard.literal('bundle', 'fs')
 
 --- The object form of a manifest entry. It is strict, because a misspelled
@@ -41,7 +42,6 @@ M.DependencyObject = guard.object(
   with_build_settings {
     repo = guard.string(),
     ref = guard.string():optional(),
-    storage = M.Storage:optional(),
   },
   { strict = true }
 )
@@ -68,6 +68,7 @@ end
 M.Manifest = guard
   .object({
     name = guard.string():optional(),
+    storage = M.Storage:optional(),
     dependencies = guard.record(guard.string(), M.ManifestDependency):default(empty),
     dev_dependencies = guard.record(guard.string(), M.ManifestDependency):default(empty),
   })
@@ -85,12 +86,13 @@ M.LockedDependency = guard.object({
 }, { strict = true })
 
 --- A bundle is checked by the sha256 of its file, and `fs` storage by the
---- hash of its shim, so an entry records the one its storage needs.
+--- sha256 of each file it writes, so an entry records the one its storage
+--- needs.
 --- @param entry nvim-bundle.dto.LockEntry
 --- @return boolean
 local function has_its_check(entry)
-  if entry.storage == 'fs' then return entry.root_hash ~= nil and entry.sha256 == nil end
-  return entry.sha256 ~= nil and entry.root_hash == nil
+  if entry.storage == 'fs' then return entry.files ~= nil and entry.sha256 == nil end
+  return entry.sha256 ~= nil and entry.files == nil
 end
 
 --- What one dependency resolved to. The lock is written by nvim-bundle, so an
@@ -105,7 +107,8 @@ M.LockEntry = guard
       built_with = guard.string(),
       storage = M.Storage:optional(),
       sha256 = guard.string():optional(),
-      root_hash = guard.string():optional(),
+      -- Each file `fs` storage wrote, relative to the project, and its sha256.
+      files = guard.record(guard.string(), guard.string()):optional(),
       -- The dependencies this one brings with it, keyed by their alias path
       -- below it, e.g. `inner` or `inner/leaf`. An alias names a file, so it
       -- never holds a `/`.
@@ -113,7 +116,7 @@ M.LockEntry = guard
     },
     { strict = true }
   )
-  :invariant(has_its_check, 'A bundle records sha256, and fs storage records root_hash')
+  :invariant(has_its_check, 'A bundle records sha256, and fs storage records files')
 
 --- The version is checked, so a lock in a format this release does not know
 --- is rejected rather than misread.

@@ -182,7 +182,6 @@ Examples:
       ['--force'] = 'boolean',
       ['--frozen'] = 'boolean',
       ['--dev'] = 'boolean',
-      ['--fs'] = 'boolean',
     },
     -- `[=[` because the usage line itself contains `]]`.
     usage = [=[
@@ -201,6 +200,11 @@ The repository is built as `nvim-bundle build [<entry>]` would build it, so
 <entry>, --root, and --exclude mean what they mean there, and
 nvim-bundle.json records them.
 
+Every dependency is stored as nvim-bundle.json's "storage" says: "fs" (the
+default) writes one file per module under lua/<name>/vendor/<repository>/,
+shared by every dependency that holds it, and "bundle" writes one
+self-contained file per dependency.
+
 Options:
   --root <dir>       Source root in the repository (default: lua)
   --exclude <glob>   Skip paths matching <glob> (repeatable)
@@ -210,10 +214,6 @@ Options:
   --frozen           With no <spec>, fail instead of changing any file
   --dev              Record it under dev_dependencies: it is vendored the
                      same way, but no build of this project includes it
-  --fs               Store it as one file per module under
-                     lua/<name>/vendor/__registry/, shared with every other
-                     dependency that has the same module, instead of as one
-                     bundle
   -h, --help         Show this help
 
 Examples:
@@ -232,7 +232,6 @@ Examples:
         as = parsed['--as'],
         force = parsed['--force'],
         dev = parsed['--dev'],
-        storage = parsed['--fs'] and 'fs' or nil,
       })
       return ('installed %s into %s'):format(alias, path)
     end,
